@@ -922,6 +922,74 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /events/v1/{eventId}/games/{gameNo}/format:
+    put:
+      operationId: PutEventsV1EventIdGamesGameNoFormat
+      summary: Update a game's match format
+      description: Admin-only. Replaces only the display match-format metadata, without changing the schedule or result. Allowed for any game status, but refused once the event is FINALIZED.
+      security:
+        - icaaCookieAuth: [admin]
+        - icaaBearerAuth: [admin]
+      parameters:
+        - name: eventId
+          in: path
+          description: ID of the event
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 00000000-0000-0000-0000-000000000000
+        - name: gameNo
+          in: path
+          description: Per-event game number
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            example: 12
+      requestBody:
+        description: The new match format and the expected game version
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameFormatRequest'
+      responses:
+        '200':
+          description: The updated game.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - game
+                properties:
+                  game:
+                    $ref: '#/components/schemas/Game'
+        '400':
+          description: Bad request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Event or game not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Event FINALIZED or version conflict.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unknown server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /events/v1/{eventId}/playoffs/generate:
     post:
       operationId: PostEventsV1EventIdPlayoffsGenerate
@@ -2187,6 +2255,19 @@ components:
             - A
             - B
           example: A
+        version:
+          type: integer
+          description: Expected game version for optimistic concurrency.
+          example: 1
+    GameFormatRequest:
+      type: object
+      required:
+        - version
+      properties:
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
         version:
           type: integer
           description: Expected game version for optimistic concurrency.

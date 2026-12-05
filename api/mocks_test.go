@@ -163,6 +163,7 @@ type mockDB struct {
 	ListGamesForEventConsistentFunc          func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
 	CreateGamesFunc                          func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error
 	UpdateGameCheckedFunc                    func(ctx context.Context, eventID uuid.UUID, game games.Game) error
+	UpdateGameFormatCheckedFunc              func(ctx context.Context, eventID uuid.UUID, game games.Game) error
 	UpdateGameResultAdvancingFunc            func(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error
 	DeleteGamesFunc                          func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
 	BeginScheduleWriteFunc                   func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
@@ -298,6 +299,13 @@ func (m *mockDB) CreateGames(ctx context.Context, eventID uuid.UUID, epochVersio
 
 func (m *mockDB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game games.Game) error {
 	return m.UpdateGameCheckedFunc(ctx, eventID, game)
+}
+
+func (m *mockDB) UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, game games.Game) error {
+	if m.UpdateGameFormatCheckedFunc != nil {
+		return m.UpdateGameFormatCheckedFunc(ctx, eventID, game)
+	}
+	return nil
 }
 
 func (m *mockDB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error {

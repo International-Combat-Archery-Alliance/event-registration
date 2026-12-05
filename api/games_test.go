@@ -1566,3 +1566,131 @@ func TestGetStandingsHandler(t *testing.T) {
 		}
 	})
 }
+
+func TestPutGameFormat(t *testing.T) {
+	targetScore, timeLimit := 5, 900
+
+	newMock := func(eventStatus events.EventStatus, stored games.Game, updated *games.Game) *mockDB {
+		return &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return gamesTestEvent(stored.EventID, eventStatus, -time.Hour), nil
+			},
+			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
+				return stored, nil
+			},
+			UpdateGameFormatCheckedFunc: func(ctx context.Context, eventID uuid.UUID, game games.Game) error {
+				*updated = game
+				return nil
+			},
+			GetTeamFunc: testTeamNames(),
+		}
+	}
+
+	t.Run("updates a completed game without touching its result", func(t *testing.T) {
+		eventID := uuid.New()
+		stored := scheduledGame(eventID, 7, 2, 1, uuid.New(), uuid.New())
+		stored.Status = games.GameStatusCompleted
+		stored.ScoreA, stored.ScoreB = ptrInt(10), ptrInt(2)
+		stored.Version = 4
+		var updated games.Game
+
+		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
+			gamesCtx(),
+			PutEventsV1EventIdGamesGameNoFormatRequestObject{
+				EventId: eventID,
+				GameNo:  7,
+				Body: &GameFormatRequest{
+					Version: 4,
+					MatchFormat: &MatchFormat{
+						TargetScore:      &targetScore,
+						TimeLimitSeconds: &timeLimit,
+					},
+				},
+			},
+		)
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PutEventsV1EventIdGamesGameNoFormat200JSONResponse:
+			require.NotNil(t, r.Game.MatchFormat)
+			assert.Equal(t, targetScore, *r.Game.MatchFormat.TargetScore)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.Equal(t, games.GameStatusCompleted, updated.Status)
+		assert.Equal(t, 5, updated.Version)
+		require.NotNil(t, updated.MatchFormat)
+		assert.Equal(t, targetScore, *updated.MatchFormat.TargetScore)
+		assert.Equal(t, timeLimit, *updated.MatchFormat.TimeLimitSeconds)
+	})
+
+	t.Run("stale version is a conflict", func(t *testing.T) {
+		eventID := uuid.New()
+		stored := scheduledGame(eventID, 7, 2, 1, uuid.New(), uuid.New())
+		stored.Version = 4
+		var updated games.Game
+
+		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
+			gamesCtx(),
+			PutEventsV1EventIdGamesGameNoFormatRequestObject{
+				EventId: eventID,
+				GameNo:  7,
+				Body:    &GameFormatRequest{Version: 3},
+			},
+		)
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PutEventsV1EventIdGamesGameNoFormat409JSONResponse:
+			assert.Equal(t, Conflict, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("finalized event is a conflict", func(t *testing.T) {
+		eventID := uuid.New()
+		stored := scheduledGame(eventID, 7, 2, 1, uuid.New(), uuid.New())
+		var updated games.Game
+
+		resp, err := gamesTestAPI(newMock(events.EventStatusFinalized, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
+			gamesCtx(),
+			PutEventsV1EventIdGamesGameNoFormatRequestObject{
+				EventId: eventID,
+				GameNo:  7,
+				Body:    &GameFormatRequest{Version: 1},
+			},
+		)
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PutEventsV1EventIdGamesGameNoFormat409JSONResponse:
+			assert.Equal(t, Conflict, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("invalid format is a bad request", func(t *testing.T) {
+		eventID := uuid.New()
+		stored := scheduledGame(eventID, 7, 2, 1, uuid.New(), uuid.New())
+		var updated games.Game
+		badScore := 0
+
+		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
+			gamesCtx(),
+			PutEventsV1EventIdGamesGameNoFormatRequestObject{
+				EventId: eventID,
+				GameNo:  7,
+				Body: &GameFormatRequest{
+					Version:     1,
+					MatchFormat: &MatchFormat{TargetScore: &badScore},
+				},
+			},
+		)
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PutEventsV1EventIdGamesGameNoFormat400JSONResponse:
+			assert.Equal(t, InvalidBody, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+}

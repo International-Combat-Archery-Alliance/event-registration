@@ -280,6 +280,13 @@ type Repository interface {
 	// the same (phase, round, seq) slot, which is a different game.
 	UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game Game) error
 
+	// UpdateGameFormatChecked rewrites only the display match format. It is
+	// not a schedule or result write: it does not bump the event Version or
+	// ScheduleGeneration and it is allowed for any game status. It still
+	// refuses once the event is FINALIZED, and conditions on the row's
+	// Version and GameNo so a concurrent edit cannot clobber a newer row.
+	UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, game Game) error
+
 	// UpdateGameResultAdvancing writes a game result and, in the SAME
 	// transaction, fills the winner/loser destination slots and applies the
 	// champion write. Each target row is written from the caller's fresh read

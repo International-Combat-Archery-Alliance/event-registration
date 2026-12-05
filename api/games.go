@@ -1059,6 +1059,96 @@ func (a *API) deleteGameErrorResponse(span trace.Span, logger *slog.Logger, err 
 	}
 }
 
+func (a *API) PutEventsV1EventIdGamesGameNoFormat(ctx context.Context, request PutEventsV1EventIdGamesGameNoFormatRequestObject) (PutEventsV1EventIdGamesGameNoFormatResponseObject, error) {
+	ctx, span := a.tracer.Start(ctx, "PutEventsV1EventIdGamesGameNoFormat")
+	defer span.End()
+
+	logger := a.getLoggerOrBaseLogger(ctx)
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	event, found, err := a.loadEvent(ctx, request.EventId)
+	if err != nil {
+		return a.gameFormatErrorResponse(span, logger, err), nil
+	}
+	if !found {
+		return PutEventsV1EventIdGamesGameNoFormat404JSONResponse{
+			Code:    NotFound,
+			Message: "Event not found",
+		}, nil
+	}
+	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+		return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{
+			Code:    Conflict,
+			Message: "Event is FINALIZED; match format locked",
+		}, nil
+	}
+
+	stored, err := a.db.GetGameByNumber(ctx, request.EventId, request.GameNo)
+	if err != nil {
+		return a.gameFormatErrorResponse(span, logger, err), nil
+	}
+	if request.Body == nil {
+		return PutEventsV1EventIdGamesGameNoFormat400JSONResponse{
+			Code:    InvalidBody,
+			Message: "A match format body is required",
+		}, nil
+	}
+	if request.Body.Version != stored.Version {
+		return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{
+			Code:    Conflict,
+			Message: "Version conflict; refetch and retry",
+		}, nil
+	}
+
+	updated := stored
+	updated.MatchFormat = matchFormatFromApi(request.Body.MatchFormat)
+	updated.Version = stored.Version + 1
+	if err := updated.Validate(); err != nil {
+		return PutEventsV1EventIdGamesGameNoFormat400JSONResponse{
+			Code:    InvalidBody,
+			Message: domainErrorMessage(err),
+		}, nil
+	}
+
+	if err := a.db.UpdateGameFormatChecked(ctx, request.EventId, updated); err != nil {
+		return a.gameFormatErrorResponse(span, logger, err), nil
+	}
+
+	respGame, err := gameToApiGame(updated, a.teamNames(ctx, teamIDsInGames([]games.Game{updated})))
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to convert game", "error", err)
+
+		return PutEventsV1EventIdGamesGameNoFormat500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to update match format",
+		}, nil
+	}
+
+	return PutEventsV1EventIdGamesGameNoFormat200JSONResponse{Game: respGame}, nil
+}
+
+func (a *API) gameFormatErrorResponse(span trace.Span, logger *slog.Logger, err error) PutEventsV1EventIdGamesGameNoFormatResponseObject {
+	status, message := gameErrorStatus(err)
+	switch status {
+	case 400:
+		return PutEventsV1EventIdGamesGameNoFormat400JSONResponse{Code: InvalidBody, Message: message}
+	case 404:
+		return PutEventsV1EventIdGamesGameNoFormat404JSONResponse{Code: NotFound, Message: "Event or game not found"}
+	case 409:
+		return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{Code: Conflict, Message: message}
+	default:
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to update match format", "error", err)
+
+		return PutEventsV1EventIdGamesGameNoFormat500JSONResponse{Code: InternalError, Message: "Failed to update match format"}
+	}
+}
+
 func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request PutEventsV1EventIdGamesGameNoResultRequestObject) (PutEventsV1EventIdGamesGameNoResultResponseObject, error) {
 	ctx, span := a.tracer.Start(ctx, "PutEventsV1EventIdGamesGameNoResult")
 	defer span.End()

@@ -1290,3 +1290,69 @@ func TestUpdateGameScheduleCheckedMovesChangedPosition(t *testing.T) {
 		require.Len(t, got, 2, "a refused move must change nothing")
 	})
 }
+
+func TestUpdateGameFormatChecked(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+	eventID := uuid.New()
+	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+
+	game := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
+	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
+
+	// A completed game proves format metadata is independent of results.
+	completed := game
+	completed.Status = games.GameStatusCompleted
+	completed.ScoreA, completed.ScoreB = ptrInt(10), ptrInt(2)
+	completed.Version = 2
+	require.NoError(t, db.UpdateGameChecked(ctx, eventID, completed))
+
+	stored, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	before, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+
+	targetScore, timeLimit := 7, 1200
+	notes := "Higher score wins when time expires"
+	stored.MatchFormat = &games.MatchFormat{
+		TargetScore:      &targetScore,
+		TimeLimitSeconds: &timeLimit,
+		Notes:            &notes,
+	}
+	stored.Version++
+	require.NoError(t, db.UpdateGameFormatChecked(ctx, eventID, stored))
+
+	got, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, games.GameStatusCompleted, got.Status)
+	require.NotNil(t, got.MatchFormat)
+	assert.Equal(t, targetScore, *got.MatchFormat.TargetScore)
+	assert.Equal(t, timeLimit, *got.MatchFormat.TimeLimitSeconds)
+	assert.Equal(t, notes, *got.MatchFormat.Notes)
+	assert.Equal(t, stored.Version, got.Version)
+
+	after, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	assert.Equal(t, before.Version, after.Version, "format writes do not bump the event version")
+
+	// A stale row version loses the conditional write.
+	err = db.UpdateGameFormatChecked(ctx, eventID, stored)
+	require.Error(t, err)
+	var gameErr *games.Error
+	require.ErrorAs(t, err, &gameErr)
+	assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
+
+	// Finalization closes the format path as well.
+	finalized, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	finalized.Status = events.EventStatusFinalized
+	finalized.Version++
+	require.NoError(t, db.UpdateEvent(ctx, finalized))
+
+	next := got
+	next.Version++
+	err = db.UpdateGameFormatChecked(ctx, eventID, next)
+	require.Error(t, err)
+	require.ErrorAs(t, err, &gameErr)
+	assert.Equal(t, games.REASON_EVENT_FINALIZED, gameErr.Reason)
+}

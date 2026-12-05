@@ -1127,3 +1127,77 @@ func (d *DB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game game
 
 	return nil
 }
+
+// UpdateGameFormatChecked rewrites only the display match format. It is not a
+// schedule or result write: the event Version and ScheduleGeneration stay
+// untouched, and any game status is allowed. The event ConditionCheck keeps
+// the FINALIZED barrier structural, while the row condition rejects a stale
+// read or a row regenerated at the same slot.
+func (d *DB) UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, game games.Game) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	if err := game.Validate(); err != nil {
+		return err
+	}
+
+	item, err := attributevalue.MarshalMap(newGameDynamo(game))
+	if err != nil {
+		return games.NewFailedToTranslateToDBModelError("Failed to convert Game to gameDynamo", err)
+	}
+
+	eventCondition := exprMustBuild(expression.NewBuilder().WithCondition(
+		expression.Name("PK").AttributeExists().
+			And(expression.Name("Status").AttributeNotExists().
+				Or(expression.Name("Status").NotEqual(expression.Value(string(events.EventStatusFinalized))))),
+	))
+
+	putExpr := exprMustBuild(expression.NewBuilder().
+		WithCondition(existingEntityVersionConditional(game.Version).
+			And(expression.Name("GameNo").Equal(expression.Value(game.GameNo)))))
+
+	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{
+				ConditionCheck: &types.ConditionCheck{
+					TableName: aws.String(d.tableName),
+					Key: map[string]types.AttributeValue{
+						"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
+						"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
+					},
+					ConditionExpression:       eventCondition.Condition(),
+					ExpressionAttributeNames:  eventCondition.Names(),
+					ExpressionAttributeValues: eventCondition.Values(),
+				},
+			},
+			{
+				Put: &types.Put{
+					TableName:                 aws.String(d.tableName),
+					Item:                      item,
+					ConditionExpression:       putExpr.Condition(),
+					ExpressionAttributeNames:  putExpr.Names(),
+					ExpressionAttributeValues: putExpr.Values(),
+				},
+			},
+		},
+	})
+	if err != nil {
+		var transactionFailedErr *types.TransactionCanceledException
+		if errors.As(err, &transactionFailedErr) {
+			reasons := transactionFailedErr.CancellationReasons
+			if cancellationFailed(reasons, 0) {
+				return games.NewEventFinalizedError(fmt.Sprintf("Event %q is FINALIZED", eventID), err)
+			}
+			if cancellationFailed(reasons, 1) {
+				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently", game.GameNo), err)
+			}
+			return games.NewFailedToWriteError("Game format transaction failed", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return games.NewTimeoutError("UpdateGameFormatChecked timed out")
+		}
+		return games.NewFailedToWriteError("Failed TransactWriteItems call", err)
+	}
+
+	return nil
+}
