@@ -30,6 +30,7 @@ type teamDynamo struct {
 	Name            string
 	NormalizedName  string
 	HomeCity        string
+	Color           *string
 	Status          string
 	CaptainPlayerID *string
 	CreatedAt       time.Time
@@ -73,6 +74,7 @@ func newTeamDynamo(team teams.Team) teamDynamo {
 		Name:            team.Name,
 		NormalizedName:  normalized,
 		HomeCity:        team.HomeCity,
+		Color:           team.Color,
 		Status:          string(team.Status),
 		CaptainPlayerID: captainID,
 		CreatedAt:       team.CreatedAt.UTC(),
@@ -98,6 +100,7 @@ func teamFromTeamDynamo(item teamDynamo) (teams.Team, error) {
 		Version:         item.Version,
 		Name:            item.Name,
 		HomeCity:        item.HomeCity,
+		Color:           item.Color,
 		Status:          teams.TeamStatus(item.Status),
 		CaptainPlayerID: captainID,
 		CreatedAt:       item.CreatedAt,
@@ -200,6 +203,58 @@ func (d *DB) GetTeam(ctx context.Context, id uuid.UUID) (teams.Team, error) {
 	team, err := teamFromTeamDynamo(item)
 	if err != nil {
 		return teams.Team{}, teams.NewFailedToFetchError("Failed to parse team from DB", err)
+	}
+	if !team.Status.Valid() {
+		return teams.Team{}, teams.NewFailedToFetchError("Stored team has invalid status", nil)
+	}
+	return team, nil
+}
+
+func (d *DB) UpdateTeamColor(ctx context.Context, id uuid.UUID, color *string, version int) (teams.Team, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	update := expression.
+		Set(expression.Name("Version"), expression.Value(version+1)).
+		Set(expression.Name("UpdatedAt"), expression.Value(time.Now().UTC()))
+	if color == nil {
+		update = update.Remove(expression.Name("Color"))
+	} else {
+		update = update.Set(expression.Name("Color"), expression.Value(*color))
+	}
+	expr := exprMustBuild(expression.NewBuilder().
+		WithUpdate(update).
+		WithCondition(expression.Name("Version").Equal(expression.Value(version))))
+
+	result, err := d.dynamoClient.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: aws.String(d.tableName),
+		Key: map[string]types.AttributeValue{
+			"PK": &types.AttributeValueMemberS{Value: teamPK(id)},
+			"SK": &types.AttributeValueMemberS{Value: teamPK(id)},
+		},
+		ConditionExpression:       expr.Condition(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+		ReturnValues:              types.ReturnValueAllNew,
+	})
+	if err != nil {
+		var condCheckFailedErr *types.ConditionalCheckFailedException
+		if errors.As(err, &condCheckFailedErr) {
+			return teams.Team{}, teams.NewVersionConflictError(fmt.Sprintf("Team with ID %q changed concurrently", id), err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return teams.Team{}, teams.NewTimeoutError("UpdateTeamColor timed out")
+		}
+		return teams.Team{}, teams.NewFailedToWriteError("Failed to update team color", err)
+	}
+
+	var item teamDynamo
+	if err := attributevalue.UnmarshalMap(result.Attributes, &item); err != nil {
+		return teams.Team{}, teams.NewFailedToTranslateToDBModelError("Failed to parse updated team", err)
+	}
+	team, err := teamFromTeamDynamo(item)
+	if err != nil {
+		return teams.Team{}, teams.NewFailedToTranslateToDBModelError("Failed to parse updated team", err)
 	}
 	if !team.Status.Valid() {
 		return teams.Team{}, teams.NewFailedToFetchError("Stored team has invalid status", nil)

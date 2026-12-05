@@ -70,4 +70,25 @@ func TestTeamValidate(t *testing.T) {
 		assert.ErrorAs(t, err, &teamErr)
 		assert.Equal(t, REASON_INVALID_TEAM, teamErr.Reason)
 	})
+
+	t.Run("color is optional and must be hex", func(t *testing.T) {
+		withColor := valid
+		color := " #E4572E "
+		withColor.Color = &color
+		assert.NoError(t, withColor.Validate())
+
+		empty := ""
+		withColor.Color = &empty
+		assert.NoError(t, withColor.Validate())
+
+		bad := valid
+		badColor := "red"
+		bad.Color = &badColor
+		assert.Error(t, bad.Validate())
+
+		bad = valid
+		shortHex := "#fff"
+		bad.Color = &shortHex
+		assert.Error(t, bad.Validate())
+	})
 }

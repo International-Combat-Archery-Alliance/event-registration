@@ -355,6 +355,64 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+    patch:
+      operationId: PatchEventsV1TeamsByIdTeamId
+      summary: Update a team's display color
+      description: Admin endpoint for optimistic color updates.
+      security:
+        - icaaCookieAuth: [admin]
+        - icaaBearerAuth: [admin]
+      parameters:
+        - name: teamId
+          in: path
+          description: ID of the team
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 00000000-0000-0000-0000-000000000000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamColorUpdateRequest'
+      responses:
+        '200':
+          description: The updated team.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - team
+                properties:
+                  team:
+                    $ref: '#/components/schemas/Team'
+        '400':
+          description: Invalid color or body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Team not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Concurrent modification; refetch and retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unknown server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /events/v1/{eventId}/teams/{teamId}/seed:
     post:
       operationId: PostEventsV1EventIdTeamsTeamIdSeed
@@ -1476,6 +1534,12 @@ components:
           readOnly: true
           allOf:
             - $ref: '#/components/schemas/TeamStatus'
+        color:
+          type: string
+          nullable: true
+          pattern: '^#[0-9a-fA-F]{6}$'
+          description: Optional hex color used for quick visual identification.
+          example: '#E4572E'
         captainPlayerId:
           type: string
           format: uuid
@@ -1492,6 +1556,21 @@ components:
           format: date-time
           readOnly: true
           example: "2025-08-19T18:46:53.185Z"
+    TeamColorUpdateRequest:
+      type: object
+      required:
+        - version
+      properties:
+        color:
+          type: string
+          nullable: true
+          pattern: '^#[0-9a-fA-F]{6}$'
+          description: New display color, or null to clear it.
+          example: '#E4572E'
+        version:
+          type: integer
+          description: Expected team version for optimistic concurrency.
+          example: 1
     ParticipationStatus:
       type: string
       description: Lifecycle state of a team's event entry. Seeded CONFIRMED in the MVP bypass.

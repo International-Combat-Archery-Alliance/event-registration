@@ -2,6 +2,7 @@ package teams
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -9,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/text/unicode/norm"
 )
+
+var hexColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 // TeamStatus is the lifecycle state of a team. Only ACTIVE teams can enter
 // events; ARCHIVED teams keep their history but are excluded.
@@ -39,10 +42,26 @@ type Team struct {
 	Version         int
 	Name            string
 	HomeCity        string
+	Color           *string
 	Status          TeamStatus
 	CaptainPlayerID *uuid.UUID
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+}
+
+// ValidateColor accepts nil/empty (no color) or a #RRGGBB hex value.
+func ValidateColor(color *string) error {
+	if color == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*color)
+	if trimmed == "" {
+		return nil
+	}
+	if !hexColorPattern.MatchString(trimmed) {
+		return NewInvalidTeamError("team color must be a #RRGGBB hex value", nil)
+	}
+	return nil
 }
 
 // NormalizeTeamName folds a team name for case-insensitive uniqueness:
@@ -65,6 +84,9 @@ func (t Team) Validate() error {
 	if !t.Status.Valid() {
 		return NewInvalidTeamError("invalid team status", nil)
 	}
+	if err := ValidateColor(t.Color); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -72,6 +94,8 @@ func (t Team) Validate() error {
 type Repository interface {
 	CreateTeam(ctx context.Context, team Team) error
 	GetTeam(ctx context.Context, id uuid.UUID) (Team, error)
+	// UpdateTeamColor applies an optimistic color-only update.
+	UpdateTeamColor(ctx context.Context, id uuid.UUID, color *string, version int) (Team, error)
 	// ListTeams pages the name-sorted team directory (GSI1). Cursors are
 	// opaque and come from a previous ListTeams response.
 	ListTeams(ctx context.Context, limit int32, cursor *string) (GetTeamsResponse, error)
