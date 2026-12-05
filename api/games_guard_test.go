@@ -175,6 +175,9 @@ func TestSingleRowScheduleWritesFoldTheGuard(t *testing.T) {
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
 			},
+			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+				return confirmedParticipations(eventID, []uuid.UUID{a, b, c, d}), nil
+			},
 			BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
 				*separateGuardCalled = true
 				return expectedVersion + 1, nil
@@ -266,6 +269,9 @@ func TestDuplicateMintedGameNoIsRejected(t *testing.T) {
 				out = append(out, g)
 			}
 			return out, nil
+		},
+		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, []uuid.UUID{a, b, c, d}), nil
 		},
 		CreateScheduledGameFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {
 			// The transaction's event Version CAS plus the last-writer check.

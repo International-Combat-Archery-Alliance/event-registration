@@ -288,3 +288,66 @@ func (d *DB) ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) 
 		startKey = out.LastEvaluatedKey
 	}
 }
+
+func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	participationKey, err := attributevalue.MarshalMap(map[string]string{
+		"PK": participationPK(eventID),
+		"SK": participationSK(teamID),
+	})
+	if err != nil {
+		return teams.NewFailedToTranslateToDBModelError("Failed to build participation key", err)
+	}
+	historyKey, err := attributevalue.MarshalMap(map[string]string{
+		"PK": teamHistoryPK(teamID),
+		"SK": teamHistorySK(eventID),
+	})
+	if err != nil {
+		return teams.NewFailedToTranslateToDBModelError("Failed to build team-history key", err)
+	}
+
+	// Only the participation row is conditional: it proves the team is in the
+	// event. The history row is expected but a legacy/missing row must not
+	// make the delete fail, so its delete carries no condition.
+	participationExpr := exprMustBuild(expression.NewBuilder().
+		WithCondition(expression.Name("PK").AttributeExists()))
+
+	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{
+				Delete: &types.Delete{
+					TableName:                 aws.String(d.tableName),
+					Key:                       participationKey,
+					ConditionExpression:       participationExpr.Condition(),
+					ExpressionAttributeNames:  participationExpr.Names(),
+					ExpressionAttributeValues: participationExpr.Values(),
+				},
+			},
+			{
+				Delete: &types.Delete{
+					TableName: aws.String(d.tableName),
+					Key:       historyKey,
+				},
+			},
+		},
+	})
+	if err != nil {
+		var transactionFailedErr *types.TransactionCanceledException
+		if errors.As(err, &transactionFailedErr) {
+			for _, reason := range transactionFailedErr.CancellationReasons {
+				if reason.Code != nil && *reason.Code == "ConditionalCheckFailed" {
+					return teams.NewParticipationDoesNotExistError(
+						fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err)
+				}
+			}
+			return teams.NewFailedToWriteError("Remove participation transaction failed", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return teams.NewTimeoutError("RemoveParticipation timed out")
+		}
+		return teams.NewFailedToWriteError("Failed TransactWriteItems call", err)
+	}
+	return nil
+}

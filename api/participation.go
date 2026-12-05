@@ -7,10 +7,175 @@ import (
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
+	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/codes"
 )
+
+func (a *API) GetEventsV1EventIdTeams(ctx context.Context, request GetEventsV1EventIdTeamsRequestObject) (GetEventsV1EventIdTeamsResponseObject, error) {
+	ctx, span := a.tracer.Start(ctx, "GetEventsV1EventIdTeams")
+	defer span.End()
+
+	logger := a.getLoggerOrBaseLogger(ctx)
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	if _, found, err := a.loadEvent(ctx, request.EventId); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch event for participation list", "error", err)
+
+		return GetEventsV1EventIdTeams500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to get event teams",
+		}, nil
+	} else if !found {
+		return GetEventsV1EventIdTeams404JSONResponse{
+			Code:    NotFound,
+			Message: "Event not found",
+		}, nil
+	}
+
+	participations, err := a.db.ListParticipationsForEvent(ctx, request.EventId)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch participations for event", "error", err)
+
+		return GetEventsV1EventIdTeams500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to get event teams",
+		}, nil
+	}
+
+	respTeams := make([]EventTeam, 0, len(participations))
+	for _, p := range participations {
+		team, err := a.db.GetTeam(ctx, p.TeamID)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			logger.Error("Failed to fetch team for participation", "error", err, "team-id", p.TeamID.String())
+
+			return GetEventsV1EventIdTeams500JSONResponse{
+				Code:    InternalError,
+				Message: "Failed to get event teams",
+			}, nil
+		}
+
+		apiParticipation, err := participationToApiParticipation(p)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			logger.Error("Failed to convert participation into api type", "error", err)
+
+			return GetEventsV1EventIdTeams500JSONResponse{
+				Code:    InternalError,
+				Message: "Failed to get event teams",
+			}, nil
+		}
+		apiTeam, err := teamToApiTeam(team)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			logger.Error("Failed to convert team into api type", "error", err)
+
+			return GetEventsV1EventIdTeams500JSONResponse{
+				Code:    InternalError,
+				Message: "Failed to get event teams",
+			}, nil
+		}
+
+		respTeams = append(respTeams, EventTeam{Participation: apiParticipation, Team: apiTeam})
+	}
+
+	return GetEventsV1EventIdTeams200JSONResponse{Teams: respTeams}, nil
+}
+
+func (a *API) DeleteEventsV1EventIdTeamsTeamId(ctx context.Context, request DeleteEventsV1EventIdTeamsTeamIdRequestObject) (DeleteEventsV1EventIdTeamsTeamIdResponseObject, error) {
+	ctx, span := a.tracer.Start(ctx, "DeleteEventsV1EventIdTeamsTeamId")
+	defer span.End()
+
+	logger := a.getLoggerOrBaseLogger(ctx)
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	event, found, err := a.loadEvent(ctx, request.EventId)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch event for participation removal", "error", err)
+
+		return DeleteEventsV1EventIdTeamsTeamId500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to remove team from event",
+		}, nil
+	}
+	if !found {
+		return DeleteEventsV1EventIdTeamsTeamId404JSONResponse{
+			Code:    NotFound,
+			Message: "Event not found",
+		}, nil
+	}
+	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+		return DeleteEventsV1EventIdTeamsTeamId409JSONResponse{
+			Code:    Conflict,
+			Message: "Event is FINALIZED; participation locked",
+		}, nil
+	}
+
+	eventGames, err := a.db.ListGamesForEvent(ctx, request.EventId)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch games for participation removal", "error", err)
+
+		return DeleteEventsV1EventIdTeamsTeamId500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to remove team from event",
+		}, nil
+	}
+	for _, g := range eventGames {
+		if gameReferencesTeam(g, request.TeamId) {
+			return DeleteEventsV1EventIdTeamsTeamId409JSONResponse{
+				Code:    Conflict,
+				Message: fmt.Sprintf("Team is referenced by game %d; delete or reassign the game before removing the team", g.GameNo),
+			}, nil
+		}
+	}
+
+	if err := a.db.RemoveParticipation(ctx, request.EventId, request.TeamId); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+
+		var teamErr *teams.Error
+		if errors.As(err, &teamErr) && teamErr.Reason == teams.REASON_PARTICIPATION_DOES_NOT_EXIST {
+			return DeleteEventsV1EventIdTeamsTeamId404JSONResponse{
+				Code:    NotFound,
+				Message: "Team does not participate in this event",
+			}, nil
+		}
+
+		logger.Error("Failed to remove participation", "error", err)
+		return DeleteEventsV1EventIdTeamsTeamId500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to remove team from event",
+		}, nil
+	}
+
+	return DeleteEventsV1EventIdTeamsTeamId204Response{}, nil
+}
+
+func gameReferencesTeam(g games.Game, teamID uuid.UUID) bool {
+	for _, side := range []games.Side{g.SideA, g.SideB} {
+		if side.TeamID != nil && *side.TeamID == teamID {
+			return true
+		}
+	}
+	return false
+}
 
 func (a *API) PostEventsV1EventIdTeamsTeamIdSeed(ctx context.Context, request PostEventsV1EventIdTeamsTeamIdSeedRequestObject) (PostEventsV1EventIdTeamsTeamIdSeedResponseObject, error) {
 	ctx, span := a.tracer.Start(ctx, "PostEventsV1EventIdTeamsTeamIdSeed")

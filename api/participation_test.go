@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
+	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 	"github.com/Rhymond/go-money"
 	"github.com/google/uuid"
@@ -179,4 +180,185 @@ func TestSeedIntoFinalizedRefused(t *testing.T) {
 		t.Fatalf("unexpected response type: %T", resp)
 	}
 	assert.Equal(t, 0, writes, "refused seed must not write")
+}
+
+func TestGetEventTeams(t *testing.T) {
+	eventID, teamA, teamB := uuid.New(), uuid.New(), uuid.New()
+
+	t.Run("joins every participation with its team and colors", func(t *testing.T) {
+		teamAData := seedTeam(teamA)
+		teamAData.Colors = []string{"#E4572E", "#1D3557"}
+		participation := teams.Participation{
+			EventID: eventID, TeamID: teamA, Status: teams.ParticipationStatusConfirmed,
+			RosterSnapshot: []uuid.UUID{}, RosterSizeAtEvent: 0, Version: 1,
+		}
+		withdrawn := teams.Participation{
+			EventID: eventID, TeamID: teamB, Status: teams.ParticipationStatusWithdrawn,
+			RosterSnapshot: []uuid.UUID{}, RosterSizeAtEvent: 0, Version: 2,
+		}
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return seedEvent(eventID), nil
+			},
+			ListParticipationsForEventFunc: func(ctx context.Context, id uuid.UUID) ([]teams.Participation, error) {
+				return []teams.Participation{participation, withdrawn}, nil
+			},
+			GetTeamFunc: func(ctx context.Context, id uuid.UUID) (teams.Team, error) {
+				if id == teamA {
+					return teamAData, nil
+				}
+				return seedTeam(teamB), nil
+			},
+		}
+		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+
+		resp, err := api.GetEventsV1EventIdTeams(ctxWithLogger(context.Background(), noopLogger),
+			GetEventsV1EventIdTeamsRequestObject{EventId: eventID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdTeams200JSONResponse:
+			require.Len(t, r.Teams, 2)
+			assert.Equal(t, teamA, *r.Teams[0].Participation.TeamId)
+			assert.Equal(t, CONFIRMED, r.Teams[0].Participation.Status)
+			assert.Equal(t, teamAData.Name, r.Teams[0].Team.Name)
+			require.NotNil(t, r.Teams[0].Team.Colors)
+			assert.Equal(t, teamAData.Colors, *r.Teams[0].Team.Colors)
+			assert.Equal(t, WITHDRAWN, r.Teams[1].Participation.Status)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("missing event returns 404", func(t *testing.T) {
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{}, &events.Error{Reason: events.REASON_EVENT_DOES_NOT_EXIST}
+			},
+		}
+		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+
+		resp, err := api.GetEventsV1EventIdTeams(ctxWithLogger(context.Background(), noopLogger),
+			GetEventsV1EventIdTeamsRequestObject{EventId: uuid.New()})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdTeams404JSONResponse:
+			assert.Equal(t, NotFound, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+}
+
+func TestDeleteEventTeam(t *testing.T) {
+	eventID, teamID := uuid.New(), uuid.New()
+
+	newAPI := func(mock *mockDB) *API {
+		return NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+	}
+
+	t.Run("removes a team with no scheduled games", func(t *testing.T) {
+		var removed bool
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return seedEvent(eventID), nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+				return nil, nil
+			},
+			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID) error {
+				removed = true
+				assert.Equal(t, eventID, gotEventID)
+				assert.Equal(t, teamID, gotTeamID)
+				return nil
+			},
+		}
+
+		resp, err := newAPI(mock).DeleteEventsV1EventIdTeamsTeamId(ctxWithLogger(context.Background(), noopLogger),
+			DeleteEventsV1EventIdTeamsTeamIdRequestObject{EventId: eventID, TeamId: teamID})
+		require.NoError(t, err)
+		switch resp.(type) {
+		case DeleteEventsV1EventIdTeamsTeamId204Response:
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.True(t, removed)
+	})
+
+	t.Run("refuses a FINALIZED event", func(t *testing.T) {
+		event := seedEvent(eventID)
+		event.Status = events.EventStatusFinalized
+		var removed bool
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return event, nil
+			},
+			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID) error {
+				removed = true
+				return nil
+			},
+		}
+
+		resp, err := newAPI(mock).DeleteEventsV1EventIdTeamsTeamId(ctxWithLogger(context.Background(), noopLogger),
+			DeleteEventsV1EventIdTeamsTeamIdRequestObject{EventId: eventID, TeamId: teamID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case DeleteEventsV1EventIdTeamsTeamId409JSONResponse:
+			assert.Equal(t, Conflict, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.False(t, removed)
+	})
+
+	t.Run("refuses a team referenced by a game", func(t *testing.T) {
+		var removed bool
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return seedEvent(eventID), nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+				return []games.Game{scheduledGame(eventID, 4, 1, 1, teamID, uuid.New())}, nil
+			},
+			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID) error {
+				removed = true
+				return nil
+			},
+		}
+
+		resp, err := newAPI(mock).DeleteEventsV1EventIdTeamsTeamId(ctxWithLogger(context.Background(), noopLogger),
+			DeleteEventsV1EventIdTeamsTeamIdRequestObject{EventId: eventID, TeamId: teamID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case DeleteEventsV1EventIdTeamsTeamId409JSONResponse:
+			assert.Equal(t, Conflict, r.Code)
+			assert.Contains(t, r.Message, "game 4")
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.False(t, removed)
+	})
+
+	t.Run("missing participation returns 404", func(t *testing.T) {
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return seedEvent(eventID), nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+				return nil, nil
+			},
+			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID) error {
+				return teams.NewParticipationDoesNotExistError("missing", nil)
+			},
+		}
+
+		resp, err := newAPI(mock).DeleteEventsV1EventIdTeamsTeamId(ctxWithLogger(context.Background(), noopLogger),
+			DeleteEventsV1EventIdTeamsTeamIdRequestObject{EventId: eventID, TeamId: teamID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case DeleteEventsV1EventIdTeamsTeamId404JSONResponse:
+			assert.Equal(t, NotFound, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
 }

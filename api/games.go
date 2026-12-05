@@ -367,6 +367,11 @@ func buildRoundRobin(eventID uuid.UUID, body GenerateRequest, existing []games.G
 	if len(existing) > 0 && !replaceRequested(body) {
 		return generatedSchedule{}, &conflictError{msg: "Games already exist; pass replace to regenerate"}
 	}
+	if replaceRequested(body) {
+		if err := rejectLiveQualifyingGames(existing, nil); err != nil {
+			return generatedSchedule{}, err
+		}
+	}
 
 	mirror := body.Mirror != nil && *body.Mirror
 	generated, err := games.GenerateRoundRobin(eventID, confirmed, mirror)
@@ -394,6 +399,11 @@ func buildSwiss(ctx context.Context, eventID uuid.UUID, body GenerateRequest, ex
 	round := max + 1
 	if body.Round != nil {
 		round = *body.Round
+	}
+	if replaceRequested(body) {
+		if err := rejectLiveQualifyingGames(existing, &round); err != nil {
+			return generatedSchedule{}, err
+		}
 	}
 
 	prior := existing
@@ -575,6 +585,26 @@ func mintGameNos(generated []games.Game, next int) ([]games.Game, error) {
 	return out, nil
 }
 
+// rejectLiveQualifyingGames is the regeneration preflight: a replace must not
+// sweep unplayed rows and then collide with a game that is being played. A
+// nil round scans every QUALIFYING game (round robin); a round limits the scan
+// to that Swiss round. It runs before BeginScheduleWrite and before any delete.
+func rejectLiveQualifyingGames(existing []games.Game, round *int) error {
+	for _, g := range existing {
+		if g.Phase != games.GamePhaseQualifying {
+			continue
+		}
+		if round != nil && g.Round != *round {
+			continue
+		}
+		if g.Status == games.GameStatusInProgress {
+			return &conflictError{msg: fmt.Sprintf(
+				"Game %d is still live; finish or retract it before regenerating", g.GameNo)}
+		}
+	}
+	return nil
+}
+
 // deletableGameNumbers returns the QUALIFYING rows a replace may delete:
 // SCHEDULED, BYE, and CANCELLED rows carry no result. Recorded results and
 // every PLAYOFF row are left alone.
@@ -729,6 +759,9 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 	if err := game.Validate(); err != nil {
 		return a.createGameErrorResponse(span, logger, err), nil
 	}
+	if err := a.requireConfirmedSides(ctx, event.ID, game.SideA, game.SideB); err != nil {
+		return a.createGameErrorResponse(span, logger, err), nil
+	}
 	// The slot check is a fast refusal; the transaction below is the
 	// authority. CreateScheduledGame folds the schedule guard (event Version
 	// CAS + FINALIZED barrier + LastGameNo mint) and the conditional put into
@@ -830,6 +863,9 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 			Code:    InvalidBody,
 			Message: domainErrorMessage(err),
 		}, nil
+	}
+	if err := a.requireConfirmedSides(ctx, event.ID, updated.SideA, updated.SideB); err != nil {
+		return a.scheduleEditErrorResponse(span, logger, err), nil
 	}
 
 	// The edit folds the schedule guard and the row rewrite (including a key
@@ -1105,6 +1141,36 @@ func sideFromInput(in GameSideInput) games.Side {
 	return games.Side{TeamID: in.TeamId}
 }
 
+// requireConfirmedSides enforces that a manually scheduled game only names
+// teams that are CONFIRMED participants of the event. Structural validation
+// runs first, so both sides are real teams here; an empty participation list
+// means neither side qualifies.
+func (a *API) requireConfirmedSides(ctx context.Context, eventID uuid.UUID, sides ...games.Side) error {
+	participations, err := a.db.ListParticipationsForEvent(ctx, eventID)
+	if err != nil {
+		return err
+	}
+
+	confirmed := make(map[uuid.UUID]bool, len(participations))
+	for _, p := range participations {
+		if p.Status == teams.ParticipationStatusConfirmed {
+			confirmed[p.TeamID] = true
+		}
+	}
+	for _, side := range sides {
+		if !side.Real() {
+			continue
+		}
+		if !confirmed[*side.TeamID] {
+			return &conflictError{
+				msg:        fmt.Sprintf("Team %s is not a CONFIRMED participant in this event", side.TeamID),
+				badRequest: true,
+			}
+		}
+	}
+	return nil
+}
+
 func positionTaken(existing []games.Game, phase games.GamePhase, round, seq int) bool {
 	for _, g := range existing {
 		if g.Phase == phase && g.Round == round && g.Seq == seq {
@@ -1242,19 +1308,19 @@ func gamePhaseToApiPhase(p games.GamePhase) (GamePhase, error) {
 func gameStatusToApiStatus(s games.GameStatus) (GameStatus, error) {
 	switch s {
 	case games.GameStatusScheduled:
-		return SCHEDULED, nil
+		return GameStatusSCHEDULED, nil
 	case games.GameStatusInProgress:
 		return GameStatusINPROGRESS, nil
 	case games.GameStatusCompleted:
-		return COMPLETED, nil
+		return GameStatusCOMPLETED, nil
 	case games.GameStatusForfeit:
-		return FORFEIT, nil
+		return GameStatusFORFEIT, nil
 	case games.GameStatusDoubleForfeit:
-		return DOUBLEFORFEIT, nil
+		return GameStatusDOUBLEFORFEIT, nil
 	case games.GameStatusCancelled:
-		return CANCELLED, nil
+		return GameStatusCANCELLED, nil
 	case games.GameStatusBye:
-		return BYE, nil
+		return GameStatusBYE, nil
 	default:
 		return GameStatus(""), fmt.Errorf("unknown game status: %q", string(s))
 	}
@@ -1262,19 +1328,19 @@ func gameStatusToApiStatus(s games.GameStatus) (GameStatus, error) {
 
 func apiGameStatusToGameStatus(s GameStatus) (games.GameStatus, error) {
 	switch s {
-	case SCHEDULED:
+	case GameStatusSCHEDULED:
 		return games.GameStatusScheduled, nil
 	case GameStatusINPROGRESS:
 		return games.GameStatusInProgress, nil
-	case COMPLETED:
+	case GameStatusCOMPLETED:
 		return games.GameStatusCompleted, nil
-	case FORFEIT:
+	case GameStatusFORFEIT:
 		return games.GameStatusForfeit, nil
-	case DOUBLEFORFEIT:
+	case GameStatusDOUBLEFORFEIT:
 		return games.GameStatusDoubleForfeit, nil
-	case CANCELLED:
+	case GameStatusCANCELLED:
 		return games.GameStatusCancelled, nil
-	case BYE:
+	case GameStatusBYE:
 		return games.GameStatusBye, nil
 	default:
 		return games.GameStatus(""), fmt.Errorf("unknown game status: %q", string(s))

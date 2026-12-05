@@ -91,7 +91,7 @@ func (a *API) PostEventsV1(ctx context.Context, request PostEventsV1RequestObjec
 	}
 	if request.Body.Status == nil {
 		// Status is optional in the spec; default server-side to OPENED (RFC-0002 §3).
-		defaultStatus := OPENED
+		defaultStatus := EventStatusOPENED
 		request.Body.Status = &defaultStatus
 	}
 	// Note: an explicit non-OPENED status on create is allowed (e.g. backfill
@@ -220,6 +220,11 @@ func (a *API) PatchEventsV1Id(ctx context.Context, request PatchEventsV1IdReques
 				return PatchEventsV1Id400JSONResponse{
 					Code:    InvalidBody,
 					Message: "Invalid event status transition",
+				}, nil
+			case events.REASON_FINALIZE_PRECONDITION:
+				return PatchEventsV1Id409JSONResponse{
+					Code:    Conflict,
+					Message: eventErr.Message,
 				}, nil
 			case events.REASON_VERSION_CONFLICT:
 				return PatchEventsV1Id409JSONResponse{
@@ -391,11 +396,11 @@ func apiTiebreakersToDomain(values *[]Tiebreaker) (games.TiebreakOrder, error) {
 func eventStatusToApiStatus(s events.EventStatus) (EventStatus, error) {
 	switch s {
 	case events.EventStatusOpened:
-		return OPENED, nil
+		return EventStatusOPENED, nil
 	case events.EventStatusInProgress:
-		return INPROGRESS, nil
+		return EventStatusINPROGRESS, nil
 	case events.EventStatusFinalized:
-		return FINALIZED, nil
+		return EventStatusFINALIZED, nil
 	default:
 		return EventStatus(""), fmt.Errorf("unknown event status: %q", string(s))
 	}
@@ -403,11 +408,11 @@ func eventStatusToApiStatus(s events.EventStatus) (EventStatus, error) {
 
 func apiStatusToEventStatus(s EventStatus) (events.EventStatus, error) {
 	switch s {
-	case OPENED:
+	case EventStatusOPENED:
 		return events.EventStatusOpened, nil
-	case INPROGRESS:
+	case EventStatusINPROGRESS:
 		return events.EventStatusInProgress, nil
-	case FINALIZED:
+	case EventStatusFINALIZED:
 		return events.EventStatusFinalized, nil
 	default:
 		return events.EventStatus(""), fmt.Errorf("unknown event status: %q", string(s))

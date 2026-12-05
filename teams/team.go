@@ -110,6 +110,10 @@ type Repository interface {
 	// ListParticipationsForEvent returns every participation row for an
 	// event (any status); callers filter to CONFIRMED.
 	ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) ([]Participation, error)
+	// RemoveParticipation deletes a participation row and its team-history
+	// row in one transaction. A missing participation row is reported as
+	// PARTICIPATION_DOES_NOT_EXIST.
+	RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID) error
 }
 
 // GetTeamsResponse is one page of the name-sorted team directory.

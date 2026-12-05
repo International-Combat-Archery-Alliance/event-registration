@@ -2,6 +2,8 @@ package events
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Rhymond/go-money"
@@ -114,6 +116,9 @@ type Repository interface {
 	GetEvents(ctx context.Context, limit int32, cursor *string) (GetEventsResponse, error)
 	CreateEvent(ctx context.Context, event Event) error
 	UpdateEvent(ctx context.Context, event Event) error
+	// ListGamesForEvent is read by the FINALIZED transition precondition:
+	// finalize is refused while any game is still unresolved.
+	ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
 }
 
 func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event) (Event, error) {
@@ -156,6 +161,24 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		}
 	}
 
+	// Finalize is a precondition, not just a status flip: an event may only
+	// be locked once every game is settled. Re-patching an already FINALIZED
+	// event keeps working without the check so legacy/backfilled rows that
+	// predate this guard remain editable for body-only updates.
+	if nextStatus == EventStatusFinalized && existingStatus != EventStatusFinalized {
+		storedGames, err := repo.ListGamesForEvent(ctx, id)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+		if err := validateFinalizePrecondition(storedGames); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+	}
+
 	updatedEvent := Event{
 		ID:                    id,
 		Version:               existingEvent.Version + 1,
@@ -192,4 +215,28 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	}
 
 	return updatedEvent, nil
+}
+
+// validateFinalizePrecondition refuses locking an event whose schedule is not
+// settled. Zero games is refused too (RFC-0002 §9: do not mark an event
+// FINALIZED before its games are entered); a backfill still creates such an
+// event as FINALIZED through POST, which is deliberately not this path.
+func validateFinalizePrecondition(storedGames []games.Game) error {
+	if len(storedGames) == 0 {
+		return NewFinalizePreconditionError("Cannot finalize an event with no games; generate or add a schedule first", nil)
+	}
+
+	var unresolved []string
+	for _, g := range storedGames {
+		if !g.Status.Resolved() {
+			unresolved = append(unresolved, fmt.Sprintf("game %d (%s)", g.GameNo, g.Status))
+		}
+	}
+	if len(unresolved) > 0 {
+		return NewFinalizePreconditionError(fmt.Sprintf(
+			"Cannot finalize: %d unresolved game(s): %s; record or cancel them first",
+			len(unresolved), strings.Join(unresolved, ", "),
+		), nil)
+	}
+	return nil
 }

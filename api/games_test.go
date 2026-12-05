@@ -611,7 +611,7 @@ func TestGenerateSwiss(t *testing.T) {
 		}
 		require.NotNil(t, gamesResp.Games[0].GameNo)
 		assert.Equal(t, 4, *gamesResp.Games[0].GameNo, "the preserved result keeps its identity")
-		assert.Equal(t, COMPLETED, gamesResp.Games[0].Status)
+		assert.Equal(t, GameStatusCOMPLETED, gamesResp.Games[0].Status)
 		require.NotNil(t, gamesResp.Games[0].ScoreA)
 		assert.Equal(t, 10, *gamesResp.Games[0].ScoreA)
 		require.NotNil(t, gamesResp.Games[1].GameNo)
@@ -795,7 +795,7 @@ func TestGenerateInfraFailureIs500(t *testing.T) {
 }
 
 func TestManualCreateGame(t *testing.T) {
-	newMock := func(eventID uuid.UUID, existing []games.Game) (*mockDB, *[]games.Game, *[]string) {
+	newMock := func(eventID uuid.UUID, existing []games.Game, participants []uuid.UUID) (*mockDB, *[]games.Game, *[]string) {
 		created := &[]games.Game{}
 		calls := &[]string{}
 		return &mockDB{
@@ -804,6 +804,9 @@ func TestManualCreateGame(t *testing.T) {
 			},
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return existing, nil
+			},
+			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+				return confirmedParticipations(eventID, participants), nil
 			},
 			BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
 				*calls = append(*calls, "separate-guard")
@@ -823,7 +826,7 @@ func TestManualCreateGame(t *testing.T) {
 		eventID := uuid.New()
 		a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 		existing := []games.Game{scheduledGame(eventID, 4, 1, 1, a, b)}
-		mock, created, calls := newMock(eventID, existing)
+		mock, created, calls := newMock(eventID, existing, []uuid.UUID{c, d})
 
 		notes := "court 2"
 		body := &CreateGameRequest{
@@ -840,7 +843,7 @@ func TestManualCreateGame(t *testing.T) {
 		case PostEventsV1EventIdGames200JSONResponse:
 			require.NotNil(t, r.Game.GameNo)
 			assert.Equal(t, 5, *r.Game.GameNo)
-			assert.Equal(t, SCHEDULED, r.Game.Status)
+			assert.Equal(t, GameStatusSCHEDULED, r.Game.Status)
 			assert.Equal(t, QUALIFYING, r.Game.Phase)
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
@@ -866,6 +869,9 @@ func TestManualCreateGame(t *testing.T) {
 			},
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return nil, nil
+			},
+			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+				return confirmedParticipations(eventID, []uuid.UUID{a, b}), nil
 			},
 			CreateScheduledGameFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {
 				*created = append(*created, game)
@@ -895,7 +901,7 @@ func TestManualCreateGame(t *testing.T) {
 		eventID := uuid.New()
 		a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 		existing := []games.Game{scheduledGame(eventID, 1, 1, 1, a, b)}
-		mock, created, _ := newMock(eventID, existing)
+		mock, created, _ := newMock(eventID, existing, []uuid.UUID{c, d})
 
 		body := &CreateGameRequest{
 			Round: 1, Seq: 1,
@@ -917,7 +923,7 @@ func TestManualCreateGame(t *testing.T) {
 	t.Run("refuses a qualifying game with a null side", func(t *testing.T) {
 		eventID := uuid.New()
 		b := uuid.New()
-		mock, created, _ := newMock(eventID, nil)
+		mock, created, _ := newMock(eventID, nil, nil)
 		body := &CreateGameRequest{
 			Round: 1, Seq: 1,
 			SideA: GameSideInput{},
@@ -963,7 +969,7 @@ func TestManualCreateGame(t *testing.T) {
 	t.Run("invalid game is rejected", func(t *testing.T) {
 		eventID := uuid.New()
 		a, b := uuid.New(), uuid.New()
-		mock, created, _ := newMock(eventID, nil)
+		mock, created, _ := newMock(eventID, nil, nil)
 		body := &CreateGameRequest{
 			Round: 0, Seq: 1,
 			SideA: GameSideInput{TeamId: &a},
@@ -995,6 +1001,9 @@ func TestScheduleEdit(t *testing.T) {
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
+			},
+			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+				return confirmedParticipations(eventID, []uuid.UUID{c, d}), nil
 			},
 			UpdateGameScheduleCheckedFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, storedGame, game games.Game) error {
 				*written = game
@@ -1246,13 +1255,13 @@ func TestGameResultEndpoint(t *testing.T) {
 
 		// Sending SCHEDULED with no scores retracts the result: omitted
 		// result fields clear rather than being preserved.
-		body := &GameResultRequest{Status: SCHEDULED, Version: 1}
+		body := &GameResultRequest{Status: GameStatusSCHEDULED, Version: 1}
 		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
 			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
 		require.NoError(t, err)
 		switch r := resp.(type) {
 		case PutEventsV1EventIdGamesGameNoResult200JSONResponse:
-			assert.Equal(t, SCHEDULED, r.Game.Status)
+			assert.Equal(t, GameStatusSCHEDULED, r.Game.Status)
 			assert.Nil(t, r.Game.ScoreA)
 			assert.Nil(t, r.Game.ScoreB)
 		default:
@@ -1273,7 +1282,7 @@ func TestGameResultEndpoint(t *testing.T) {
 		mock, written := newMock(stored)
 
 		scoreA, scoreB := 4, 6
-		body := &GameResultRequest{Status: COMPLETED, ScoreA: &scoreA, ScoreB: &scoreB, Version: 1}
+		body := &GameResultRequest{Status: GameStatusCOMPLETED, ScoreA: &scoreA, ScoreB: &scoreB, Version: 1}
 		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
 			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
 		require.NoError(t, err)
@@ -1291,7 +1300,7 @@ func TestGameResultEndpoint(t *testing.T) {
 	t.Run("version conflict does not write", func(t *testing.T) {
 		stored := scheduledGame(eventID, 2, 1, 1, a, b)
 		mock, written := newMock(stored)
-		body := &GameResultRequest{Status: SCHEDULED, Version: 2}
+		body := &GameResultRequest{Status: GameStatusSCHEDULED, Version: 2}
 		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
 			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
 		require.NoError(t, err)
@@ -1307,7 +1316,7 @@ func TestGameResultEndpoint(t *testing.T) {
 	t.Run("invalid result shape is rejected", func(t *testing.T) {
 		stored := scheduledGame(eventID, 2, 1, 1, a, b)
 		mock, written := newMock(stored)
-		body := &GameResultRequest{Status: COMPLETED, Version: 1}
+		body := &GameResultRequest{Status: GameStatusCOMPLETED, Version: 1}
 		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
 			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
 		require.NoError(t, err)
@@ -1327,7 +1336,7 @@ func TestGameResultEndpoint(t *testing.T) {
 		mock.UpdateGameCheckedFunc = func(ctx context.Context, eventID uuid.UUID, game games.Game) error {
 			return games.NewEventFinalizedError("finalized", nil)
 		}
-		body := &GameResultRequest{Status: SCHEDULED, Version: 1}
+		body := &GameResultRequest{Status: GameStatusSCHEDULED, Version: 1}
 		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
 			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
 		require.NoError(t, err)

@@ -258,6 +258,9 @@ func TestScheduleEditSlotOccupiedMessage(t *testing.T) {
 		GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 			return stored, nil
 		},
+		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, []uuid.UUID{c, d}), nil
+		},
 		UpdateGameScheduleCheckedFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, storedGame, updated games.Game) error {
 			return games.NewSlotOccupiedError("occupied", nil)
 		},

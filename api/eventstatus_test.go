@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
+	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/Rhymond/go-money"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -36,7 +37,7 @@ func TestPostEventsDefaultsStatusOpened(t *testing.T) {
 	switch r := resp.(type) {
 	case PostEventsV1200JSONResponse:
 		require.NotNil(t, r.Status)
-		assert.Equal(t, OPENED, *r.Status)
+		assert.Equal(t, EventStatusOPENED, *r.Status)
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
@@ -45,7 +46,7 @@ func TestPostEventsDefaultsStatusOpened(t *testing.T) {
 
 func TestPostEventsRespectsExplicitStatus(t *testing.T) {
 	now := time.Now()
-	inProgress := INPROGRESS
+	inProgress := EventStatusINPROGRESS
 	reqBody := PostEventsV1JSONRequestBody{
 		Name:                  "Explicit Status Event",
 		StartTime:             now,
@@ -67,7 +68,7 @@ func TestPostEventsRespectsExplicitStatus(t *testing.T) {
 	switch r := resp.(type) {
 	case PostEventsV1200JSONResponse:
 		require.NotNil(t, r.Status)
-		assert.Equal(t, INPROGRESS, *r.Status)
+		assert.Equal(t, EventStatusINPROGRESS, *r.Status)
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
@@ -103,7 +104,7 @@ func TestPatchEventsStatusTransitions(t *testing.T) {
 		switch r := resp.(type) {
 		case PatchEventsV1Id200JSONResponse:
 			require.NotNil(t, r.Event.Status)
-			assert.Equal(t, INPROGRESS, *r.Event.Status)
+			assert.Equal(t, EventStatusINPROGRESS, *r.Event.Status)
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
@@ -119,12 +120,12 @@ func TestPatchEventsStatusTransitions(t *testing.T) {
 		}
 		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
 
-		body := newEventBody(ptrStatus(INPROGRESS))
+		body := newEventBody(ptrStatus(EventStatusINPROGRESS))
 		resp, err := api.PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger), PatchEventsV1IdRequestObject{Id: eventID, Body: &body})
 		require.NoError(t, err)
 		switch r := resp.(type) {
 		case PatchEventsV1Id200JSONResponse:
-			assert.Equal(t, INPROGRESS, *r.Event.Status)
+			assert.Equal(t, EventStatusINPROGRESS, *r.Event.Status)
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
@@ -139,7 +140,7 @@ func TestPatchEventsStatusTransitions(t *testing.T) {
 		}
 		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
 
-		body := newEventBody(ptrStatus(OPENED))
+		body := newEventBody(ptrStatus(EventStatusOPENED))
 		resp, err := api.PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger), PatchEventsV1IdRequestObject{Id: eventID, Body: &body})
 		require.NoError(t, err)
 		switch r := resp.(type) {
@@ -182,9 +183,9 @@ func TestEventStatusConverters(t *testing.T) {
 			domain events.EventStatus
 			api    EventStatus
 		}{
-			{events.EventStatusOpened, OPENED},
-			{events.EventStatusInProgress, INPROGRESS},
-			{events.EventStatusFinalized, FINALIZED},
+			{events.EventStatusOpened, EventStatusOPENED},
+			{events.EventStatusInProgress, EventStatusINPROGRESS},
+			{events.EventStatusFinalized, EventStatusFINALIZED},
 		} {
 			got, err := eventStatusToApiStatus(tc.domain)
 			require.NoError(t, err)
@@ -219,7 +220,7 @@ func TestEventStatusConverters(t *testing.T) {
 		apiEvent, err := eventToApiEvent(domain)
 		require.NoError(t, err)
 		require.NotNil(t, apiEvent.Status)
-		assert.Equal(t, INPROGRESS, *apiEvent.Status)
+		assert.Equal(t, EventStatusINPROGRESS, *apiEvent.Status)
 	})
 }
 
@@ -250,4 +251,144 @@ func TestPostEventsRejectsInvalidStatus(t *testing.T) {
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
+}
+
+func TestPatchEventsFinalizePrecondition(t *testing.T) {
+	eventID := uuid.New()
+
+	newEventBody := func(status *EventStatus) Event {
+		now := time.Now()
+		return Event{
+			Name:                  "E",
+			StartTime:             now,
+			EndTime:               now.Add(time.Hour),
+			RegistrationCloseTime: now,
+			RegistrationOptions:   []EventRegistrationOption{{RegistrationType: ByIndividual, Price: Money{Amount: 5000, Currency: "USD"}}},
+			Status:                status,
+			SignUpStats:           &SignUpStats{},
+		}
+	}
+
+	newAPI := func(mock *mockDB) *API {
+		return NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+	}
+
+	t.Run("resolved games allow FINALIZED", func(t *testing.T) {
+		var updated bool
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusInProgress, TimeZone: time.UTC}, nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+				return []games.Game{
+					{EventID: eventID, GameNo: 1, Status: games.GameStatusCompleted},
+					{EventID: eventID, GameNo: 2, Status: games.GameStatusForfeit},
+					{EventID: eventID, GameNo: 3, Status: games.GameStatusBye},
+					{EventID: eventID, GameNo: 4, Status: games.GameStatusCancelled},
+				}, nil
+			},
+			UpdateEventFunc: func(ctx context.Context, event events.Event) error {
+				updated = true
+				assert.Equal(t, events.EventStatusFinalized, event.Status)
+				return nil
+			},
+		}
+
+		resp, err := newAPI(mock).PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger),
+			PatchEventsV1IdRequestObject{Id: eventID, Body: func() *Event { b := newEventBody(ptrStatus(EventStatusFINALIZED)); return &b }()})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PatchEventsV1Id200JSONResponse:
+			require.NotNil(t, r.Event.Status)
+			assert.Equal(t, EventStatusFINALIZED, *r.Event.Status)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.True(t, updated)
+	})
+
+	cases := []struct {
+		name    string
+		games   []games.Game
+		message string
+	}{
+		{
+			name: "scheduled game blocks",
+			games: []games.Game{
+				{EventID: eventID, GameNo: 5, Status: games.GameStatusScheduled},
+			},
+			message: "game 5 (SCHEDULED)",
+		},
+		{
+			name: "in-progress game blocks",
+			games: []games.Game{
+				{EventID: eventID, GameNo: 6, Status: games.GameStatusInProgress},
+				{EventID: eventID, GameNo: 7, Status: games.GameStatusScheduled},
+			},
+			message: "2 unresolved game(s)",
+		},
+		{
+			name:    "zero games blocks",
+			games:   nil,
+			message: "no games",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var updated bool
+			mock := &mockDB{
+				GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+					return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusInProgress, TimeZone: time.UTC}, nil
+				},
+				ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+					return tc.games, nil
+				},
+				UpdateEventFunc: func(ctx context.Context, event events.Event) error {
+					updated = true
+					return nil
+				},
+			}
+
+			resp, err := newAPI(mock).PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger),
+				PatchEventsV1IdRequestObject{Id: eventID, Body: func() *Event { b := newEventBody(ptrStatus(EventStatusFINALIZED)); return &b }()})
+			require.NoError(t, err)
+			switch r := resp.(type) {
+			case PatchEventsV1Id409JSONResponse:
+				assert.Equal(t, Conflict, r.Code)
+				assert.Contains(t, r.Message, tc.message)
+			default:
+				t.Fatalf("unexpected response type: %T", resp)
+			}
+			assert.False(t, updated, "a refused finalize must not write the event")
+		})
+	}
+
+	t.Run("already FINALIZED re-patch does not require games", func(t *testing.T) {
+		var updated bool
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusFinalized, TimeZone: time.UTC}, nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+				t.Fatal("an already-FINALIZED event must not load games")
+				return nil, nil
+			},
+			UpdateEventFunc: func(ctx context.Context, event events.Event) error {
+				updated = true
+				return nil
+			},
+		}
+
+		resp, err := newAPI(mock).PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger),
+			PatchEventsV1IdRequestObject{Id: eventID, Body: func() *Event { b := newEventBody(ptrStatus(EventStatusFINALIZED)); return &b }()})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PatchEventsV1Id200JSONResponse:
+			require.NotNil(t, r.Event.Status)
+			assert.Equal(t, EventStatusFINALIZED, *r.Event.Status)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.True(t, updated)
+	})
 }

@@ -14,6 +14,7 @@ const (
 	REASON_TIMEOUT                         ErrorReason = "TIMEOUT"
 	REASON_INVALID_EVENT_STATUS            ErrorReason = "INVALID_EVENT_STATUS"
 	REASON_INVALID_STATUS_TRANSITION       ErrorReason = "INVALID_STATUS_TRANSITION"
+	REASON_FINALIZE_PRECONDITION           ErrorReason = "FINALIZE_PRECONDITION"
 	REASON_VERSION_CONFLICT                ErrorReason = "VERSION_CONFLICT"
 )
 
@@ -77,6 +78,13 @@ func NewInvalidEventStatusError(message string, cause error) *Error {
 
 func NewInvalidStatusTransitionError(message string, cause error) *Error {
 	return newEventError(REASON_INVALID_STATUS_TRANSITION, message, cause)
+}
+
+// NewFinalizePreconditionError reports that the event cannot move to
+// FINALIZED because its schedule is not settled (zero games, or games still
+// SCHEDULED/IN_PROGRESS).
+func NewFinalizePreconditionError(message string, cause error) *Error {
+	return newEventError(REASON_FINALIZE_PRECONDITION, message, cause)
 }
 
 func NewVersionConflictError(message string, cause error) *Error {
