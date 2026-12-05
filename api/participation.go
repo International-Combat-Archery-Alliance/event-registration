@@ -146,16 +146,24 @@ func (a *API) DeleteEventsV1EventIdTeamsTeamId(ctx context.Context, request Dele
 		}
 	}
 
-	if err := a.db.RemoveParticipation(ctx, request.EventId, request.TeamId); err != nil {
+	if err := a.db.RemoveParticipation(ctx, request.EventId, request.TeamId, event.Version); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 
 		var teamErr *teams.Error
-		if errors.As(err, &teamErr) && teamErr.Reason == teams.REASON_PARTICIPATION_DOES_NOT_EXIST {
-			return DeleteEventsV1EventIdTeamsTeamId404JSONResponse{
-				Code:    NotFound,
-				Message: "Team does not participate in this event",
-			}, nil
+		if errors.As(err, &teamErr) {
+			switch teamErr.Reason {
+			case teams.REASON_PARTICIPATION_DOES_NOT_EXIST:
+				return DeleteEventsV1EventIdTeamsTeamId404JSONResponse{
+					Code:    NotFound,
+					Message: "Team does not participate in this event",
+				}, nil
+			case teams.REASON_VERSION_CONFLICT:
+				return DeleteEventsV1EventIdTeamsTeamId409JSONResponse{
+					Code:    Conflict,
+					Message: "Event participation changed concurrently; refetch and retry",
+				}, nil
+			}
 		}
 
 		logger.Error("Failed to remove participation", "error", err)
@@ -249,17 +257,25 @@ func (a *API) PostEventsV1EventIdTeamsTeamIdSeed(ctx context.Context, request Po
 		Version:   1,
 	}
 
-	if err := a.db.SeedParticipation(ctx, participation, history); err != nil {
+	if err := a.db.SeedParticipation(ctx, participation, history, event.Version); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		logger.Error("Failed to seed participation", "error", err)
 
 		var teamErr *teams.Error
-		if errors.As(err, &teamErr) && teamErr.Reason == teams.REASON_PARTICIPATION_ALREADY_EXISTS {
-			return PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse{
-				Code:    AlreadyExists,
-				Message: "Team already participates in this event",
-			}, nil
+		if errors.As(err, &teamErr) {
+			switch teamErr.Reason {
+			case teams.REASON_PARTICIPATION_ALREADY_EXISTS:
+				return PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse{
+					Code:    AlreadyExists,
+					Message: "Team already participates in this event",
+				}, nil
+			case teams.REASON_VERSION_CONFLICT:
+				return PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse{
+					Code:    Conflict,
+					Message: "Event changed concurrently; refetch and retry",
+				}, nil
+			}
 		}
 		return PostEventsV1EventIdTeamsTeamIdSeed500JSONResponse{
 			Code:    InternalError,

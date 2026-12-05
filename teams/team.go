@@ -105,7 +105,7 @@ type Repository interface {
 	ListTeams(ctx context.Context, limit int32, cursor *string) (GetTeamsResponse, error)
 	// SeedParticipation creates a CONFIRMED participation row plus its
 	// team-history row in one transaction (MVP admin seed, INT-51).
-	SeedParticipation(ctx context.Context, participation Participation, history TeamHistory) error
+	SeedParticipation(ctx context.Context, participation Participation, history TeamHistory, expectedEventVersion int) error
 	GetParticipation(ctx context.Context, eventID, teamID uuid.UUID) (Participation, error)
 	// ListParticipationsForEvent returns every participation row for an
 	// event (any status); callers filter to CONFIRMED.
@@ -113,7 +113,7 @@ type Repository interface {
 	// RemoveParticipation deletes a participation row and its team-history
 	// row in one transaction. A missing participation row is reported as
 	// PARTICIPATION_DOES_NOT_EXIST.
-	RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID) error
+	RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error
 }
 
 // GetTeamsResponse is one page of the name-sorted team directory.

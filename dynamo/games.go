@@ -754,14 +754,21 @@ func (d *DB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game game
 		return games.NewFailedToTranslateToDBModelError("Failed to convert Game to gameDynamo", err)
 	}
 
-	checkExpr := exprMustBuild(expression.NewBuilder().WithCondition(
-		expression.Name("Status").AttributeNotExists().
-			Or(expression.Name("Status").NotEqual(expression.Value(string(events.EventStatusFinalized)))),
-	))
+	// Bump the event Version in the same transaction as the game write. That
+	// makes a concurrent finalize's read-then-Put fail if a result changed
+	// after finalize read the games, and keeps the FINALIZED barrier
+	// structural. Result writes do not need to CAS on the event Version
+	// themselves: two simultaneous results may both succeed, but each bumps
+	// the event and therefore invalidates any in-flight finalize.
+	eventCondition := expression.Name("PK").AttributeExists().
+		And(expression.Name("Status").AttributeNotExists().
+			Or(expression.Name("Status").NotEqual(expression.Value(string(events.EventStatusFinalized)))))
+	eventItem := d.eventScheduleUpdate(eventID, eventCondition, "SET Version = Version + :one", map[string]types.AttributeValue{
+		":one": &types.AttributeValueMemberN{Value: "1"},
+	})
 
 	// A result never changes the row's (phase, round, seq) key, so this is a
-	// plain conditional put. The event precondition keeps the FINALIZED
-	// barrier structural; the row Version condition rejects a concurrent
+	// plain conditional put. The row Version condition rejects a concurrent
 	// result edit; and the GameNo equality rejects a row regenerated at the
 	// same slot, which is a different game that happens to carry the same
 	// Version. Schedule edits (which may move the key) go through
@@ -770,18 +777,7 @@ func (d *DB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game game
 		WithCondition(existingEntityVersionConditional(dynamoItem.Version).
 			And(expression.Name("GameNo").Equal(expression.Value(dynamoItem.GameNo)))))
 	transactItems := []types.TransactWriteItem{
-		{
-			ConditionCheck: &types.ConditionCheck{
-				TableName: aws.String(d.tableName),
-				Key: map[string]types.AttributeValue{
-					"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
-					"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
-				},
-				ConditionExpression:       checkExpr.Condition(),
-				ExpressionAttributeNames:  checkExpr.Names(),
-				ExpressionAttributeValues: checkExpr.Values(),
-			},
-		},
+		eventItem,
 		{
 			Put: &types.Put{
 				TableName:                 aws.String(d.tableName),

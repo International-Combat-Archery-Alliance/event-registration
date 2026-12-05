@@ -50,7 +50,7 @@ func TestSeedParticipation(t *testing.T) {
 			GetTeamFunc: func(ctx context.Context, id uuid.UUID) (teams.Team, error) {
 				return seedTeam(teamID), nil
 			},
-			SeedParticipationFunc: func(ctx context.Context, participation teams.Participation, history teams.TeamHistory) error {
+			SeedParticipationFunc: func(ctx context.Context, participation teams.Participation, history teams.TeamHistory, _ int) error {
 				capturedParticipation = participation
 				capturedHistory = history
 				return nil
@@ -130,7 +130,7 @@ func TestSeedParticipation(t *testing.T) {
 			GetTeamFunc: func(ctx context.Context, id uuid.UUID) (teams.Team, error) {
 				return seedTeam(teamID), nil
 			},
-			SeedParticipationFunc: func(ctx context.Context, participation teams.Participation, history teams.TeamHistory) error {
+			SeedParticipationFunc: func(ctx context.Context, participation teams.Participation, history teams.TeamHistory, _ int) error {
 				return teams.NewParticipationAlreadyExistsError("exists", nil)
 			},
 		}
@@ -162,7 +162,7 @@ func TestSeedIntoFinalizedRefused(t *testing.T) {
 		GetTeamFunc: func(ctx context.Context, id uuid.UUID) (teams.Team, error) {
 			return team, nil
 		},
-		SeedParticipationFunc: func(ctx context.Context, participation teams.Participation, history teams.TeamHistory) error {
+		SeedParticipationFunc: func(ctx context.Context, participation teams.Participation, history teams.TeamHistory, _ int) error {
 			writes++
 			return nil
 		},
@@ -265,7 +265,7 @@ func TestDeleteEventTeam(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 				return nil, nil
 			},
-			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID) error {
+			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID, _ int) error {
 				removed = true
 				assert.Equal(t, eventID, gotEventID)
 				assert.Equal(t, teamID, gotTeamID)
@@ -292,7 +292,7 @@ func TestDeleteEventTeam(t *testing.T) {
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 				return event, nil
 			},
-			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID) error {
+			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID, _ int) error {
 				removed = true
 				return nil
 			},
@@ -319,7 +319,7 @@ func TestDeleteEventTeam(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 				return []games.Game{scheduledGame(eventID, 4, 1, 1, teamID, uuid.New())}, nil
 			},
-			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID) error {
+			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID, _ int) error {
 				removed = true
 				return nil
 			},
@@ -346,7 +346,7 @@ func TestDeleteEventTeam(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 				return nil, nil
 			},
-			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID) error {
+			RemoveParticipationFunc: func(ctx context.Context, gotEventID, gotTeamID uuid.UUID, _ int) error {
 				return teams.NewParticipationDoesNotExistError("missing", nil)
 			},
 		}

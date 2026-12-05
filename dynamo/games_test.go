@@ -419,6 +419,10 @@ func TestUpdateGameChecked(t *testing.T) {
 		got, err := db.GetGameByNumber(ctx, event.ID, game.GameNo)
 		require.NoError(t, err)
 		assert.Equal(t, games.GameStatusCancelled, got.Status)
+
+		updatedEvent, err := db.GetEvent(ctx, event.ID)
+		require.NoError(t, err)
+		assert.Equal(t, event.Version+1, updatedEvent.Version, "result writes bump the event epoch")
 	})
 
 	t.Run("refuses when event finalized", func(t *testing.T) {
@@ -777,7 +781,8 @@ func TestDeleteGamesRefusesAProtectedResultAtChunkScale(t *testing.T) {
 	protected.Version = 2
 	require.NoError(t, db.UpdateGameChecked(ctx, eventID, protected))
 
-	err := db.DeleteGames(ctx, eventID, 1, gameNos)
+	// The result write bumped the event epoch from the CreateGames version.
+	err := db.DeleteGames(ctx, eventID, 2, gameNos)
 	require.Error(t, err)
 	var gameErr *games.Error
 	require.ErrorAs(t, err, &gameErr)
@@ -794,7 +799,7 @@ func TestDeleteGamesRefusesAProtectedResultAtChunkScale(t *testing.T) {
 			unplayed = append(unplayed, g.GameNo)
 		}
 	}
-	require.NoError(t, db.DeleteGames(ctx, eventID, 1, unplayed))
+	require.NoError(t, db.DeleteGames(ctx, eventID, 2, unplayed))
 	got, err = db.ListGamesForEvent(ctx, eventID)
 	require.NoError(t, err)
 	require.Len(t, got, 1)

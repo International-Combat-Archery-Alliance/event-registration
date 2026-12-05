@@ -152,10 +152,10 @@ type mockDB struct {
 	CreateTeamFunc                    func(ctx context.Context, team teams.Team) error
 	GetTeamFunc                       func(ctx context.Context, id uuid.UUID) (teams.Team, error)
 	UpdateTeamFunc                    func(ctx context.Context, team teams.Team, previousName string, expectedVersion int) (teams.Team, error)
-	SeedParticipationFunc             func(ctx context.Context, participation teams.Participation, history teams.TeamHistory) error
+	SeedParticipationFunc             func(ctx context.Context, participation teams.Participation, history teams.TeamHistory, expectedEventVersion int) error
 	GetParticipationFunc              func(ctx context.Context, eventID, teamID uuid.UUID) (teams.Participation, error)
 	ListParticipationsForEventFunc    func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error)
-	RemoveParticipationFunc           func(ctx context.Context, eventID, teamID uuid.UUID) error
+	RemoveParticipationFunc           func(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error
 	ListTeamsFunc                     func(ctx context.Context, limit int32, cursor *string) (teams.GetTeamsResponse, error)
 	GetGameByNumberFunc               func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error)
 	ListGamesForEventFunc             func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
@@ -234,8 +234,8 @@ func (m *mockDB) UpdateTeam(ctx context.Context, team teams.Team, previousName s
 	return m.UpdateTeamFunc(ctx, team, previousName, expectedVersion)
 }
 
-func (m *mockDB) SeedParticipation(ctx context.Context, participation teams.Participation, history teams.TeamHistory) error {
-	return m.SeedParticipationFunc(ctx, participation, history)
+func (m *mockDB) SeedParticipation(ctx context.Context, participation teams.Participation, history teams.TeamHistory, expectedEventVersion int) error {
+	return m.SeedParticipationFunc(ctx, participation, history, expectedEventVersion)
 }
 
 func (m *mockDB) GetParticipation(ctx context.Context, eventID, teamID uuid.UUID) (teams.Participation, error) {
@@ -249,9 +249,9 @@ func (m *mockDB) ListParticipationsForEvent(ctx context.Context, eventID uuid.UU
 	return nil, nil
 }
 
-func (m *mockDB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID) error {
+func (m *mockDB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error {
 	if m.RemoveParticipationFunc != nil {
-		return m.RemoveParticipationFunc(ctx, eventID, teamID)
+		return m.RemoveParticipationFunc(ctx, eventID, teamID, expectedEventVersion)
 	}
 	return nil
 }

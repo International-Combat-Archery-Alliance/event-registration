@@ -134,7 +134,7 @@ func newTeamHistoryDynamo(h teams.TeamHistory) teamHistoryDynamo {
 	}
 }
 
-func (d *DB) SeedParticipation(ctx context.Context, participation teams.Participation, history teams.TeamHistory) error {
+func (d *DB) SeedParticipation(ctx context.Context, participation teams.Participation, history teams.TeamHistory, expectedEventVersion int) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
@@ -159,6 +159,14 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 	historyExpr := exprMustBuild(expression.NewBuilder().
 		WithCondition(expression.Name("PK").AttributeNotExists()))
 
+	// Participation changes are event writes: bump the event Version so a
+	// concurrent generate/edit/finalize cannot keep operating on the old
+	// roster snapshot. The condition also re-checks FINALIZED inside the
+	// transaction.
+	eventItem := d.eventScheduleUpdate(participation.EventID, eventScheduleCondition(expectedEventVersion), "SET Version = Version + :one", map[string]types.AttributeValue{
+		":one": &types.AttributeValueMemberN{Value: "1"},
+	})
+
 	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
 			{
@@ -179,16 +187,20 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 					ExpressionAttributeValues: historyExpr.Values(),
 				},
 			},
+			eventItem,
 		},
 	})
 	if err != nil {
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
-			for _, reason := range transactionFailedErr.CancellationReasons {
-				if reason.Code != nil && *reason.Code == "ConditionalCheckFailed" {
-					return teams.NewParticipationAlreadyExistsError(
-						fmt.Sprintf("Team %q already participates in event %q", participation.TeamID, participation.EventID), err)
-				}
+			reasons := transactionFailedErr.CancellationReasons
+			if cancellationFailed(reasons, 2) {
+				return teams.NewVersionConflictError(
+					fmt.Sprintf("Event %q participation changed concurrently", participation.EventID), err)
+			}
+			if cancellationFailed(reasons, 0) || cancellationFailed(reasons, 1) {
+				return teams.NewParticipationAlreadyExistsError(
+					fmt.Sprintf("Team %q already participates in event %q", participation.TeamID, participation.EventID), err)
 			}
 			return teams.NewFailedToWriteError("Seed participation transaction failed", err)
 		} else if errors.Is(err, context.DeadlineExceeded) {
@@ -289,7 +301,7 @@ func (d *DB) ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) 
 	}
 }
 
-func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID) error {
+func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
@@ -314,6 +326,10 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID)
 	participationExpr := exprMustBuild(expression.NewBuilder().
 		WithCondition(expression.Name("PK").AttributeExists()))
 
+	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedEventVersion), "SET Version = Version + :one", map[string]types.AttributeValue{
+		":one": &types.AttributeValueMemberN{Value: "1"},
+	})
+
 	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
 			{
@@ -331,16 +347,20 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID)
 					Key:       historyKey,
 				},
 			},
+			eventItem,
 		},
 	})
 	if err != nil {
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
-			for _, reason := range transactionFailedErr.CancellationReasons {
-				if reason.Code != nil && *reason.Code == "ConditionalCheckFailed" {
-					return teams.NewParticipationDoesNotExistError(
-						fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err)
-				}
+			reasons := transactionFailedErr.CancellationReasons
+			if cancellationFailed(reasons, 0) {
+				return teams.NewParticipationDoesNotExistError(
+					fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err)
+			}
+			if cancellationFailed(reasons, 2) {
+				return teams.NewVersionConflictError(
+					fmt.Sprintf("Event %q participation changed concurrently", eventID), err)
 			}
 			return teams.NewFailedToWriteError("Remove participation transaction failed", err)
 		}

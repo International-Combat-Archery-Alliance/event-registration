@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
+	"github.com/Rhymond/go-money"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -34,6 +36,37 @@ func testParticipation(eventID, teamID uuid.UUID) (teams.Participation, teams.Te
 	return participation, history
 }
 
+func participationEventVersion(t *testing.T, ctx context.Context, eventID uuid.UUID) int {
+	t.Helper()
+	event, err := db.GetEvent(ctx, eventID)
+	if err != nil {
+		event = events.Event{
+			ID:                    eventID,
+			Name:                  "Participation Event",
+			TimeZone:              time.UTC,
+			StartTime:             time.Now().UTC(),
+			EndTime:               time.Now().Add(time.Hour).UTC(),
+			RegistrationCloseTime: time.Now().Add(-time.Hour).UTC(),
+			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
+			Version:               1,
+			Status:                events.EventStatusInProgress,
+		}
+		require.NoError(t, db.CreateEvent(ctx, event))
+	}
+	return event.Version
+}
+
+func seedParticipation(t *testing.T, ctx context.Context, participation teams.Participation, history teams.TeamHistory) {
+	t.Helper()
+	version := participationEventVersion(t, ctx, participation.EventID)
+	require.NoError(t, db.SeedParticipation(ctx, participation, history, version))
+}
+
+func removeParticipation(t *testing.T, ctx context.Context, eventID, teamID uuid.UUID) {
+	t.Helper()
+	require.NoError(t, db.RemoveParticipation(ctx, eventID, teamID, participationEventVersion(t, ctx, eventID)))
+}
+
 func TestSeedAndGetParticipation(t *testing.T) {
 	ctx := context.Background()
 
@@ -41,7 +74,7 @@ func TestSeedAndGetParticipation(t *testing.T) {
 		resetTable(ctx)
 		eventID, teamID := uuid.New(), uuid.New()
 		participation, history := testParticipation(eventID, teamID)
-		require.NoError(t, db.SeedParticipation(ctx, participation, history))
+		seedParticipation(t, ctx, participation, history)
 
 		got, err := db.GetParticipation(ctx, eventID, teamID)
 		require.NoError(t, err)
@@ -69,13 +102,28 @@ func TestSeedAndGetParticipation(t *testing.T) {
 		resetTable(ctx)
 		eventID, teamID := uuid.New(), uuid.New()
 		participation, history := testParticipation(eventID, teamID)
-		require.NoError(t, db.SeedParticipation(ctx, participation, history))
+		seedParticipation(t, ctx, participation, history)
 
-		err := db.SeedParticipation(ctx, participation, history)
+		err := db.SeedParticipation(ctx, participation, history, participationEventVersion(t, ctx, eventID))
 		require.Error(t, err)
 		var teamErr *teams.Error
 		require.ErrorAs(t, err, &teamErr)
 		assert.Equal(t, teams.REASON_PARTICIPATION_ALREADY_EXISTS, teamErr.Reason)
+	})
+
+	t.Run("seed bumps the event version and rejects a stale version", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		participation, history := testParticipation(eventID, uuid.New())
+		seedParticipation(t, ctx, participation, history)
+		assert.Equal(t, 2, participationEventVersion(t, ctx, eventID))
+
+		stale, staleHistory := testParticipation(eventID, uuid.New())
+		err := db.SeedParticipation(ctx, stale, staleHistory, 1)
+		require.Error(t, err)
+		var teamErr *teams.Error
+		require.ErrorAs(t, err, &teamErr)
+		assert.Equal(t, teams.REASON_VERSION_CONFLICT, teamErr.Reason)
 	})
 
 	t.Run("get missing returns not-exist", func(t *testing.T) {
@@ -91,7 +139,7 @@ func TestSeedAndGetParticipation(t *testing.T) {
 		resetTable(ctx)
 		eventID, teamID := uuid.New(), uuid.New()
 		participation, history := testParticipation(eventID, teamID)
-		require.NoError(t, db.SeedParticipation(ctx, participation, history))
+		seedParticipation(t, ctx, participation, history)
 
 		for _, key := range []map[string]any{
 			{"PK": participationPK(eventID), "SK": participationSK(teamID)},
@@ -123,9 +171,9 @@ func TestListParticipationsForEvent(t *testing.T) {
 	partB, histB := testParticipation(eventID, teamB)
 	partB.Status = teams.ParticipationStatusWithdrawn
 	other, otherHist := testParticipation(otherEventID, teamA)
-	require.NoError(t, db.SeedParticipation(ctx, partA, histA))
-	require.NoError(t, db.SeedParticipation(ctx, partB, histB))
-	require.NoError(t, db.SeedParticipation(ctx, other, otherHist))
+	seedParticipation(t, ctx, partA, histA)
+	seedParticipation(t, ctx, partB, histB)
+	seedParticipation(t, ctx, other, otherHist)
 
 	got, err := db.ListParticipationsForEvent(ctx, eventID)
 	require.NoError(t, err)
@@ -153,11 +201,11 @@ func TestRemoveParticipation(t *testing.T) {
 		partA, histA := testParticipation(eventID, teamA)
 		partB, histB := testParticipation(eventID, teamB)
 		other, otherHist := testParticipation(otherEventID, teamA)
-		require.NoError(t, db.SeedParticipation(ctx, partA, histA))
-		require.NoError(t, db.SeedParticipation(ctx, partB, histB))
-		require.NoError(t, db.SeedParticipation(ctx, other, otherHist))
+		seedParticipation(t, ctx, partA, histA)
+		seedParticipation(t, ctx, partB, histB)
+		seedParticipation(t, ctx, other, otherHist)
 
-		require.NoError(t, db.RemoveParticipation(ctx, eventID, teamA))
+		removeParticipation(t, ctx, eventID, teamA)
 
 		assert.False(t, itemExists(map[string]any{"PK": participationPK(eventID), "SK": participationSK(teamA)}))
 		assert.False(t, itemExists(map[string]any{"PK": teamHistoryPK(teamA), "SK": teamHistorySK(eventID)}))
@@ -167,9 +215,25 @@ func TestRemoveParticipation(t *testing.T) {
 		assert.True(t, itemExists(map[string]any{"PK": teamHistoryPK(teamA), "SK": teamHistorySK(otherEventID)}))
 	})
 
+	t.Run("remove bumps the event version and rejects a stale version", func(t *testing.T) {
+		resetTable(ctx)
+		eventID, teamID := uuid.New(), uuid.New()
+		participation, history := testParticipation(eventID, teamID)
+		seedParticipation(t, ctx, participation, history)
+
+		err := db.RemoveParticipation(ctx, eventID, teamID, 1)
+		require.Error(t, err)
+		var teamErr *teams.Error
+		require.ErrorAs(t, err, &teamErr)
+		assert.Equal(t, teams.REASON_VERSION_CONFLICT, teamErr.Reason)
+
+		require.NoError(t, db.RemoveParticipation(ctx, eventID, teamID, 2))
+		assert.Equal(t, 3, participationEventVersion(t, ctx, eventID))
+	})
+
 	t.Run("missing participation is not-exist", func(t *testing.T) {
 		resetTable(ctx)
-		err := db.RemoveParticipation(ctx, uuid.New(), uuid.New())
+		err := db.RemoveParticipation(ctx, uuid.New(), uuid.New(), 1)
 		require.Error(t, err)
 		var teamErr *teams.Error
 		require.ErrorAs(t, err, &teamErr)
@@ -180,7 +244,7 @@ func TestRemoveParticipation(t *testing.T) {
 		resetTable(ctx)
 		eventID, teamID := uuid.New(), uuid.New()
 		participation, history := testParticipation(eventID, teamID)
-		require.NoError(t, db.SeedParticipation(ctx, participation, history))
+		seedParticipation(t, ctx, participation, history)
 
 		historyKey, err := attributevalue.MarshalMap(map[string]any{
 			"PK": teamHistoryPK(teamID),
@@ -193,7 +257,7 @@ func TestRemoveParticipation(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		require.NoError(t, db.RemoveParticipation(ctx, eventID, teamID))
+		removeParticipation(t, ctx, eventID, teamID)
 		assert.False(t, itemExists(map[string]any{"PK": participationPK(eventID), "SK": participationSK(teamID)}))
 	})
 }
