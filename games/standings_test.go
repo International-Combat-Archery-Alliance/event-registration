@@ -81,6 +81,52 @@ func TestComputeStandingsBasic(t *testing.T) {
 	assert.Equal(t, 4, got[3].QualifyingRank)
 }
 
+func TestComputeProjectedSeeds(t *testing.T) {
+	eventID := uuid.New()
+	ids, names := standingTeams(5)
+	a, b, c, d := ids[0], ids[1], ids[2], ids[3]
+
+	t.Run("waits for a full field", func(t *testing.T) {
+		field := 3
+		seeds, err := ComputeProjectedSeeds(
+			[]Game{completedGame(eventID, a, b, 10, 5, GamePhaseQualifying)},
+			confirmedParticipants(ids), names, nil, &field)
+		require.NoError(t, err)
+		assert.Nil(t, seeds, "two played teams cannot fill a three-team field")
+	})
+
+	t.Run("excludes DNS participants and truncates", func(t *testing.T) {
+		field := 4
+		seeds, err := ComputeProjectedSeeds(
+			[]Game{
+				completedGame(eventID, a, b, 10, 5, GamePhaseQualifying),
+				completedGame(eventID, c, d, 8, 3, GamePhaseQualifying),
+			},
+			confirmedParticipants(ids), names, nil, &field)
+		require.NoError(t, err)
+		require.Len(t, seeds, 4)
+		assert.Equal(t, a, seeds[0])
+		assert.Equal(t, c, seeds[1])
+		assert.NotContains(t, seeds, ids[4], "an untouched team is DNS and cannot be seeded")
+	})
+
+	t.Run("requires a valid configured field size", func(t *testing.T) {
+		field := MinPlayoffTeams - 1
+		seeds, err := ComputeProjectedSeeds(nil, confirmedParticipants(ids), names, nil, &field)
+		require.NoError(t, err)
+		assert.Nil(t, seeds)
+	})
+
+	t.Run("rejects an invalid tiebreak order", func(t *testing.T) {
+		field := 3
+		_, err := ComputeProjectedSeeds(nil, confirmedParticipants(ids), names, TiebreakOrder{"BOGUS"}, &field)
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_INVALID_TIEBREAKER, gameErr.Reason)
+	})
+}
+
 func TestComputeStandingsTiebreaks(t *testing.T) {
 	eventID := uuid.New()
 	ids, names := standingTeams(3)

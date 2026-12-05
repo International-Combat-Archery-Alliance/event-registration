@@ -28,10 +28,8 @@ func (s ParticipationStatus) Valid() bool {
 	}
 }
 
-// Participation is one team's entry in one event (RFC-0001 §3): at most one
-// row per event, enforced by create-conditional writes (second entry is a
-// 409). The MVP seeds CONFIRMED rows directly with an empty roster snapshot
-// (INT-51); the Stage C payment lifecycle replaces this path.
+// Participation is one team's entry in one event (RFC-0001 §3). There is at
+// most one entry per event; creating a second is refused as a conflict.
 type Participation struct {
 	EventID           uuid.UUID
 	TeamID            uuid.UUID
@@ -52,9 +50,9 @@ func (p Participation) Validate() error {
 	return nil
 }
 
-// TeamHistory is the team-side adjacency row for an event (RFC-0001 §3,
-// ADR-0009): finalize stamps the result here, and player history reads
-// derive through it. Written in the same transaction as participation.
+// TeamHistory is the team-side adjacency entry for an event (RFC-0001 §3,
+// ADR-0009): finalize stamps the result here, and player history reads derive
+// through it. A participation write also maintains the matching history.
 type TeamHistory struct {
 	TeamID    uuid.UUID
 	EventID   uuid.UUID
@@ -79,7 +77,7 @@ type TeamResult struct {
 	Placed bool
 	// Placement is the bracket-adjusted final placement; zero until finalize.
 	Placement int
-	// FinalizeGeneration is 0 until finalize stamps the result; INT-61 uses
-	// it to detect and heal stale stamps.
+	// FinalizeGeneration is 0 until finalize stamps the result; it detects
+	// and heals stale stamps.
 	FinalizeGeneration int
 }

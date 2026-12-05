@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
@@ -127,10 +129,9 @@ func (a *API) GetEventsV1EventIdStandings(ctx context.Context, request GetEvents
 	// Every listed entry is fed to the derivation with its real status:
 	// non-CONFIRMED teams must appear as DNS rather than vanish or (worse)
 	// count as participants (RFC-0002 §5, D5).
-	standingTeams := make([]games.StandingTeam, 0, len(participations))
+	standingTeams := games.StandingTeams(participations)
 	participantIDs := make([]uuid.UUID, 0, len(participations))
 	for _, p := range participations {
-		standingTeams = append(standingTeams, games.StandingTeam{TeamID: p.TeamID, Status: p.Status})
 		participantIDs = append(participantIDs, p.TeamID)
 	}
 
@@ -256,6 +257,14 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 			Message: "Failed to generate schedule",
 		}, nil
 	}
+	// Regenerating the qualifying schedule would corrupt the seeds the
+	// playoff bracket was derived from, so a bracket freezes it entirely.
+	if containsPlayoffGame(existing) {
+		return PostEventsV1EventIdGamesGenerate409JSONResponse{
+			Code:    Conflict,
+			Message: playoffLockedText,
+		}, nil
+	}
 
 	// Build (and therefore validate) the whole replacement schedule before
 	// touching storage: a generator failure can never leave a half-deleted
@@ -263,6 +272,22 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 	schedule, err := a.buildSchedule(ctx, event.ID, *request.Body, existing, confirmed, nextGameNo(event.LastGameNo, existing), order)
 	if err != nil {
 		return a.generateErrorResponse(span, logger, err), nil
+	}
+
+	// Match format is display metadata applied to the rows this request
+	// generates. Preserved result rows keep the format they were recorded
+	// with.
+	format := matchFormatFromApi(request.Body.MatchFormat)
+	if format != nil {
+		if err := format.Validate(); err != nil {
+			return PostEventsV1EventIdGamesGenerate400JSONResponse{
+				Code:    InvalidBody,
+				Message: domainErrorMessage(err),
+			}, nil
+		}
+	}
+	for i := range schedule.games {
+		schedule.games[i].MatchFormat = format
 	}
 
 	// Validation needs no exclusivity, so the epoch grant comes after every
@@ -487,61 +512,22 @@ func (a *API) generateErrorResponse(span trace.Span, logger *slog.Logger, err er
 		}
 	}
 
-	var gameErr *games.Error
-	if errors.As(err, &gameErr) {
-		switch gameErr.Reason {
-		case games.REASON_NO_VALID_PAIRING:
-			return PostEventsV1EventIdGamesGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: "No valid pairing without rematch",
-			}
-		case games.REASON_PAIRING_BUDGET_EXCEEDED:
-			return PostEventsV1EventIdGamesGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: "Pairing is too complex to resolve safely; correct scores or regenerate",
-			}
-		case games.REASON_EVENT_FINALIZED:
-			return PostEventsV1EventIdGamesGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: "Event is FINALIZED; schedule locked",
-			}
-		case games.REASON_VERSION_CONFLICT:
-			return PostEventsV1EventIdGamesGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: "Concurrent schedule change; refetch and retry",
-			}
-		case games.REASON_SLOT_OCCUPIED:
-			return PostEventsV1EventIdGamesGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: "A game slot is held by a recorded result or a concurrent game; retry the replace",
-			}
-		case games.REASON_INVALID_TIEBREAKER, games.REASON_TIMEOUT, games.REASON_FAILED_TO_WRITE,
-			games.REASON_FAILED_TO_FETCH, games.REASON_FAILED_TO_TRANSLATE_TO_DB_MODEL:
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			logger.Error("Failed to generate schedule", "error", err)
-
-			return PostEventsV1EventIdGamesGenerate500JSONResponse{
-				Code:    InternalError,
-				Message: "Failed to generate schedule",
-			}
-		default:
-			// Domain validation errors already carry the precise reason
-			// (round gaps, field size, duplicate teams, ...).
-			return PostEventsV1EventIdGamesGenerate400JSONResponse{
-				Code:    InvalidBody,
-				Message: gameErr.Message,
-			}
-		}
+	status, message := gameErrorStatusWithSlotMessage(err, generationSlotOccupiedMessage)
+	if status == http.StatusInternalServerError {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to generate schedule", "error", err)
+		message = "Failed to generate schedule"
 	}
-
-	span.RecordError(err)
-	span.SetStatus(codes.Error, err.Error())
-	logger.Error("Failed to generate schedule", "error", err)
-
-	return PostEventsV1EventIdGamesGenerate500JSONResponse{
-		Code:    InternalError,
-		Message: "Failed to generate schedule",
+	switch status {
+	case http.StatusBadRequest:
+		return PostEventsV1EventIdGamesGenerate400JSONResponse{Code: InvalidBody, Message: message}
+	case http.StatusNotFound:
+		return PostEventsV1EventIdGamesGenerate404JSONResponse{Code: NotFound, Message: message}
+	case http.StatusConflict:
+		return PostEventsV1EventIdGamesGenerate409JSONResponse{Code: Conflict, Message: message}
+	default:
+		return PostEventsV1EventIdGamesGenerate500JSONResponse{Code: InternalError, Message: message}
 	}
 }
 
@@ -575,8 +561,8 @@ func nextGameNo(lastGameNo int, existing []games.Game) int {
 func mintGameNos(generated []games.Game, next int) ([]games.Game, error) {
 	out := make([]games.Game, 0, len(generated))
 	for _, g := range generated {
-		if next > 9999 {
-			return nil, games.NewInvalidScheduleError("no game numbers remain (max 9999)", nil)
+		if next > games.MaxGameNo {
+			return nil, games.NewInvalidScheduleError(fmt.Sprintf("no game numbers remain (max %d)", games.MaxGameNo), nil)
 		}
 		g.GameNo = next
 		next++
@@ -741,20 +727,29 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 	if err != nil {
 		return a.createGameErrorResponse(span, logger, err), nil
 	}
+	// Creations are always QUALIFYING: once a playoff bracket exists the
+	// qualifying field is frozen because new rows would change the seeds.
+	if containsPlayoffGame(existing) {
+		return PostEventsV1EventIdGames409JSONResponse{
+			Code:    Conflict,
+			Message: playoffLockedText,
+		}, nil
+	}
 
 	game := games.Game{
-		ID:        uuid.New(),
-		EventID:   event.ID,
-		GameNo:    nextGameNo(event.LastGameNo, existing),
-		Phase:     games.GamePhaseQualifying,
-		Round:     request.Body.Round,
-		Seq:       request.Body.Seq,
-		Status:    games.GameStatusScheduled,
-		SideA:     sideFromInput(request.Body.SideA),
-		SideB:     sideFromInput(request.Body.SideB),
-		Notes:     request.Body.Notes,
-		StartTime: request.Body.StartTime,
-		Version:   1,
+		ID:          uuid.New(),
+		EventID:     event.ID,
+		GameNo:      nextGameNo(event.LastGameNo, existing),
+		Phase:       games.GamePhaseQualifying,
+		Round:       request.Body.Round,
+		Seq:         request.Body.Seq,
+		Status:      games.GameStatusScheduled,
+		SideA:       sideFromInput(request.Body.SideA),
+		SideB:       sideFromInput(request.Body.SideB),
+		Notes:       request.Body.Notes,
+		MatchFormat: matchFormatFromApi(request.Body.MatchFormat),
+		StartTime:   request.Body.StartTime,
+		Version:     1,
 	}
 	if err := game.Validate(); err != nil {
 		return a.createGameErrorResponse(span, logger, err), nil
@@ -794,20 +789,16 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 }
 
 func (a *API) createGameErrorResponse(span trace.Span, logger *slog.Logger, err error) PostEventsV1EventIdGamesResponseObject {
-	status, message := gameErrorStatus(err)
+	status, message := gameErrorResponseDetails(span, logger, err, "Failed to create game", "Failed to create game")
 	switch status {
-	case 400:
+	case http.StatusBadRequest:
 		return PostEventsV1EventIdGames400JSONResponse{Code: InvalidBody, Message: message}
-	case 404:
-		return PostEventsV1EventIdGames404JSONResponse{Code: NotFound, Message: "Event or game not found"}
-	case 409:
+	case http.StatusNotFound:
+		return PostEventsV1EventIdGames404JSONResponse{Code: NotFound, Message: message}
+	case http.StatusConflict:
 		return PostEventsV1EventIdGames409JSONResponse{Code: Conflict, Message: message}
 	default:
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to create game", "error", err)
-
-		return PostEventsV1EventIdGames500JSONResponse{Code: InternalError, Message: "Failed to create game"}
+		return PostEventsV1EventIdGames500JSONResponse{Code: InternalError, Message: message}
 	}
 }
 
@@ -840,6 +831,28 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 	stored, err := a.db.GetGameByNumber(ctx, request.EventId, request.GameNo)
 	if err != nil {
 		return a.scheduleEditErrorResponse(span, logger, err), nil
+	}
+	if stored.Phase == games.GamePhaseQualifying {
+		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
+		if err != nil {
+			return a.scheduleEditErrorResponse(span, logger, err), nil
+		}
+		if locked {
+			return PutEventsV1EventIdGamesGameNo409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
+			}, nil
+		}
+	}
+	// Bracket position is graph identity, not schedule metadata: moving a
+	// playoff row would break feeder links. Side overrides, start time, and
+	// notes remain editable.
+	if stored.Phase == games.GamePhasePlayoff &&
+		(request.Body.Round != stored.Round || request.Body.Seq != stored.Seq) {
+		return PutEventsV1EventIdGamesGameNo409JSONResponse{
+			Code:    Conflict,
+			Message: "Playoff round and position are fixed by the bracket",
+		}, nil
 	}
 	if stored.Status != games.GameStatusScheduled {
 		return PutEventsV1EventIdGamesGameNo409JSONResponse{
@@ -899,20 +912,16 @@ func (a *API) scheduleEditErrorResponse(span trace.Span, logger *slog.Logger, er
 		}
 	}
 
-	status, message := gameErrorStatus(err)
+	status, message := gameErrorResponseDetails(span, logger, err, "Failed to edit game", "Failed to edit game")
 	switch status {
-	case 400:
+	case http.StatusBadRequest:
 		return PutEventsV1EventIdGamesGameNo400JSONResponse{Code: InvalidBody, Message: message}
-	case 404:
-		return PutEventsV1EventIdGamesGameNo404JSONResponse{Code: NotFound, Message: "Event or game not found"}
-	case 409:
+	case http.StatusNotFound:
+		return PutEventsV1EventIdGamesGameNo404JSONResponse{Code: NotFound, Message: message}
+	case http.StatusConflict:
 		return PutEventsV1EventIdGamesGameNo409JSONResponse{Code: Conflict, Message: message}
 	default:
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to edit game", "error", err)
-
-		return PutEventsV1EventIdGamesGameNo500JSONResponse{Code: InternalError, Message: "Failed to edit game"}
+		return PutEventsV1EventIdGamesGameNo500JSONResponse{Code: InternalError, Message: message}
 	}
 }
 
@@ -946,6 +955,26 @@ func (a *API) DeleteEventsV1EventIdGamesGameNo(ctx context.Context, request Dele
 	if err != nil {
 		return a.deleteGameErrorResponse(span, logger, err), nil
 	}
+	// A playoff row is part of the bracket graph: deleting one would leave its
+	// feeders pointing at a missing game and its consumer permanently TBD.
+	if stored.Phase == games.GamePhasePlayoff {
+		return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
+			Code:    Conflict,
+			Message: "Playoff games are part of the bracket; regenerate to replace them",
+		}, nil
+	}
+	if stored.Phase == games.GamePhaseQualifying {
+		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
+		if err != nil {
+			return a.deleteGameErrorResponse(span, logger, err), nil
+		}
+		if locked {
+			return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
+			}, nil
+		}
+	}
 	if !stored.Status.Deletable() {
 		return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
 			Code:    Conflict,
@@ -961,20 +990,102 @@ func (a *API) DeleteEventsV1EventIdGamesGameNo(ctx context.Context, request Dele
 }
 
 func (a *API) deleteGameErrorResponse(span trace.Span, logger *slog.Logger, err error) DeleteEventsV1EventIdGamesGameNoResponseObject {
-	status, message := gameErrorStatus(err)
+	status, message := gameErrorResponseDetails(span, logger, err, "Failed to delete game", "Failed to delete game")
 	switch status {
-	case 400:
+	case http.StatusBadRequest:
 		return DeleteEventsV1EventIdGamesGameNo400JSONResponse{Code: InvalidBody, Message: message}
-	case 404:
-		return DeleteEventsV1EventIdGamesGameNo404JSONResponse{Code: NotFound, Message: "Event or game not found"}
-	case 409:
+	case http.StatusNotFound:
+		return DeleteEventsV1EventIdGamesGameNo404JSONResponse{Code: NotFound, Message: message}
+	case http.StatusConflict:
 		return DeleteEventsV1EventIdGamesGameNo409JSONResponse{Code: Conflict, Message: message}
 	default:
+		return DeleteEventsV1EventIdGamesGameNo500JSONResponse{Code: InternalError, Message: message}
+	}
+}
+
+func (a *API) PutEventsV1EventIdGamesGameNoFormat(ctx context.Context, request PutEventsV1EventIdGamesGameNoFormatRequestObject) (PutEventsV1EventIdGamesGameNoFormatResponseObject, error) {
+	ctx, span := a.tracer.Start(ctx, "PutEventsV1EventIdGamesGameNoFormat")
+	defer span.End()
+
+	logger := a.getLoggerOrBaseLogger(ctx)
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	event, found, err := a.loadEvent(ctx, request.EventId)
+	if err != nil {
+		return a.gameFormatErrorResponse(span, logger, err), nil
+	}
+	if !found {
+		return PutEventsV1EventIdGamesGameNoFormat404JSONResponse{
+			Code:    NotFound,
+			Message: "Event not found",
+		}, nil
+	}
+	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+		return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{
+			Code:    Conflict,
+			Message: "Event is FINALIZED; match format locked",
+		}, nil
+	}
+
+	stored, err := a.db.GetGameByNumber(ctx, request.EventId, request.GameNo)
+	if err != nil {
+		return a.gameFormatErrorResponse(span, logger, err), nil
+	}
+	if request.Body == nil {
+		return PutEventsV1EventIdGamesGameNoFormat400JSONResponse{
+			Code:    InvalidBody,
+			Message: "A match format body is required",
+		}, nil
+	}
+	if request.Body.Version != stored.Version {
+		return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{
+			Code:    Conflict,
+			Message: "Version conflict; refetch and retry",
+		}, nil
+	}
+
+	updated := stored
+	updated.MatchFormat = matchFormatFromApi(request.Body.MatchFormat)
+	updated.Version = stored.Version + 1
+	if err := updated.Validate(); err != nil {
+		return PutEventsV1EventIdGamesGameNoFormat400JSONResponse{
+			Code:    InvalidBody,
+			Message: domainErrorMessage(err),
+		}, nil
+	}
+
+	if err := a.db.UpdateGameFormatChecked(ctx, request.EventId, updated); err != nil {
+		return a.gameFormatErrorResponse(span, logger, err), nil
+	}
+
+	respGame, err := gameToApiGame(updated, a.teamNames(ctx, teamIDsInGames([]games.Game{updated})))
+	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to delete game", "error", err)
+		logger.Error("Failed to convert game", "error", err)
 
-		return DeleteEventsV1EventIdGamesGameNo500JSONResponse{Code: InternalError, Message: "Failed to delete game"}
+		return PutEventsV1EventIdGamesGameNoFormat500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to update match format",
+		}, nil
+	}
+
+	return PutEventsV1EventIdGamesGameNoFormat200JSONResponse{Game: respGame}, nil
+}
+
+func (a *API) gameFormatErrorResponse(span trace.Span, logger *slog.Logger, err error) PutEventsV1EventIdGamesGameNoFormatResponseObject {
+	status, message := gameErrorResponseDetails(span, logger, err, "Failed to update match format", "Failed to update match format")
+	switch status {
+	case http.StatusBadRequest:
+		return PutEventsV1EventIdGamesGameNoFormat400JSONResponse{Code: InvalidBody, Message: message}
+	case http.StatusNotFound:
+		return PutEventsV1EventIdGamesGameNoFormat404JSONResponse{Code: NotFound, Message: message}
+	case http.StatusConflict:
+		return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{Code: Conflict, Message: message}
+	default:
+		return PutEventsV1EventIdGamesGameNoFormat500JSONResponse{Code: InternalError, Message: message}
 	}
 }
 
@@ -997,6 +1108,18 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 			Message: "Version conflict; refetch and retry",
 		}, nil
 	}
+	if stored.Phase == games.GamePhaseQualifying {
+		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
+		if err != nil {
+			return a.resultErrorResponse(span, logger, err), nil
+		}
+		if locked {
+			return PutEventsV1EventIdGamesGameNoResult409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
+			}, nil
+		}
+	}
 
 	updated, err := applyGameResult(stored, *request.Body)
 	if err != nil {
@@ -1009,7 +1132,15 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 		}, nil
 	}
 
-	if err := a.db.UpdateGameChecked(ctx, request.EventId, updated); err != nil {
+	if updated.Phase == games.GamePhasePlayoff {
+		advances, champion, err := a.playoffAdvancements(ctx, updated)
+		if err != nil {
+			return a.resultErrorResponse(span, logger, err), nil
+		}
+		if err := a.db.UpdateGameResultAdvancing(ctx, request.EventId, updated, advances, champion); err != nil {
+			return a.resultErrorResponse(span, logger, err), nil
+		}
+	} else if err := a.db.UpdateGameChecked(ctx, request.EventId, updated); err != nil {
 		return a.resultErrorResponse(span, logger, err), nil
 	}
 
@@ -1029,58 +1160,84 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 }
 
 func (a *API) resultErrorResponse(span trace.Span, logger *slog.Logger, err error) PutEventsV1EventIdGamesGameNoResultResponseObject {
-	status, message := gameErrorStatus(err)
+	status, message := gameErrorResponseDetails(span, logger, err, "Failed to record result", "Failed to record result")
 	switch status {
-	case 400:
+	case http.StatusBadRequest:
 		return PutEventsV1EventIdGamesGameNoResult400JSONResponse{Code: InvalidBody, Message: message}
-	case 404:
-		return PutEventsV1EventIdGamesGameNoResult404JSONResponse{Code: NotFound, Message: "Event or game not found"}
-	case 409:
+	case http.StatusNotFound:
+		return PutEventsV1EventIdGamesGameNoResult404JSONResponse{Code: NotFound, Message: message}
+	case http.StatusConflict:
 		return PutEventsV1EventIdGamesGameNoResult409JSONResponse{Code: Conflict, Message: message}
 	default:
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to record result", "error", err)
-
-		return PutEventsV1EventIdGamesGameNoResult500JSONResponse{Code: InternalError, Message: "Failed to record result"}
+		return PutEventsV1EventIdGamesGameNoResult500JSONResponse{Code: InternalError, Message: message}
 	}
 }
 
-// gameErrorStatus maps a games-port error to an HTTP status and a message
-// safe to return to the client.
+const (
+	gameSlotOccupiedMessage       = "Game slot is occupied; refetch and retry"
+	generationSlotOccupiedMessage = "A game slot is held by a recorded result or a concurrent game; retry the replace"
+)
+
+// gameErrorStatus maps an error to an HTTP status and a client-safe message.
 func gameErrorStatus(err error) (int, string) {
+	return gameErrorStatusWithSlotMessage(err, gameSlotOccupiedMessage)
+}
+
+func gameErrorStatusWithSlotMessage(err error, slotOccupiedMessage string) (int, string) {
 	var conflict *conflictError
 	if errors.As(err, &conflict) {
 		if conflict.badRequest {
-			return 400, conflict.msg
+			return http.StatusBadRequest, conflict.msg
 		}
-		return 409, conflict.msg
+		return http.StatusConflict, conflict.msg
 	}
 
 	var gameErr *games.Error
 	if errors.As(err, &gameErr) {
 		switch gameErr.Reason {
 		case games.REASON_GAME_DOES_NOT_EXIST:
-			return 404, "Game not found"
+			return http.StatusNotFound, "Event or game not found"
 		case games.REASON_EVENT_FINALIZED:
-			return 409, "Event is FINALIZED; schedule locked"
+			return http.StatusConflict, "Event is FINALIZED; schedule locked"
+		case games.REASON_QUALIFYING_LOCKED:
+			return http.StatusConflict, playoffLockedText
+		case games.REASON_PLAYOFF_FIELD_UNAVAILABLE:
+			return http.StatusConflict, gameErr.Message
 		case games.REASON_VERSION_CONFLICT:
-			return 409, "Concurrent schedule change; refetch and retry"
+			return http.StatusConflict, "Concurrent schedule change; refetch and retry"
 		case games.REASON_NO_VALID_PAIRING:
-			return 409, "No valid pairing without rematch"
+			return http.StatusConflict, "No valid pairing without rematch"
 		case games.REASON_PAIRING_BUDGET_EXCEEDED:
-			return 409, "Pairing is too complex to resolve safely; correct scores or regenerate"
+			return http.StatusConflict, "Pairing is too complex to resolve safely; correct scores or regenerate"
 		case games.REASON_SLOT_OCCUPIED:
-			return 409, "Game slot is occupied; refetch and retry"
+			return http.StatusConflict, slotOccupiedMessage
 		case games.REASON_INVALID_TIEBREAKER, games.REASON_TIMEOUT, games.REASON_FAILED_TO_WRITE,
 			games.REASON_FAILED_TO_FETCH, games.REASON_FAILED_TO_TRANSLATE_TO_DB_MODEL:
-			return 500, "Internal error"
+			return http.StatusInternalServerError, "Internal error"
+		case games.REASON_INVALID_GAME_PHASE, games.REASON_INVALID_GAME_STATUS,
+			games.REASON_INVALID_GAME_RESULT, games.REASON_INVALID_SCHEDULE:
+			return http.StatusBadRequest, gameErr.Message
+		case games.REASON_GAME_ALREADY_EXISTS:
+			return http.StatusConflict, gameErr.Message
 		default:
-			return 400, gameErr.Message
+			return http.StatusInternalServerError, "Internal error"
 		}
 	}
 
-	return 500, "Internal error"
+	return http.StatusInternalServerError, "Internal error"
+}
+
+// gameErrorResponseDetails resolves an error for a handler response and logs
+// internal failures under the endpoint's log message.
+func gameErrorResponseDetails(span trace.Span, logger *slog.Logger, err error, logMessage, internalMessage string) (int, string) {
+	status, message := gameErrorStatus(err)
+	if status == http.StatusInternalServerError {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error(logMessage, "error", err)
+		return status, internalMessage
+	}
+	return status, message
 }
 
 // domainErrorMessage unwraps the human-readable part of a domain error so a
@@ -1125,10 +1282,11 @@ func applyGameSchedule(stored games.Game, body GameScheduleRequest) (games.Game,
 	updated := stored
 	updated.Round = body.Round
 	updated.Seq = body.Seq
-	updated.SideA = sideFromInput(body.SideA)
-	updated.SideB = sideFromInput(body.SideB)
+	updated.SideA = applySideInput(stored.SideA, body.SideA)
+	updated.SideB = applySideInput(stored.SideB, body.SideB)
 	updated.StartTime = body.StartTime
 	updated.Notes = body.Notes
+	updated.MatchFormat = matchFormatFromApi(body.MatchFormat)
 	updated.Version = stored.Version + 1
 
 	if err := updated.Validate(); err != nil {
@@ -1171,6 +1329,24 @@ func (a *API) requireConfirmedSides(ctx context.Context, eventID uuid.UUID, side
 	return nil
 }
 
+// applySideInput rebuilds a side from the request while preserving the
+// feeder provenance when the admin left the team unchanged. Changing the team
+// clears AdvancedFrom: the side is then an admin override, not an auto-fill,
+// so a later result correction must not overwrite it.
+func applySideInput(stored games.Side, in GameSideInput) games.Side {
+	side := sideFromInput(in)
+	if stored.AdvancedFrom != nil && sameTeamID(stored.TeamID, side.TeamID) {
+		side.AdvancedFrom = stored.AdvancedFrom
+	}
+	return side
+}
+
+func sameTeamID(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
 func positionTaken(existing []games.Game, phase games.GamePhase, round, seq int) bool {
 	for _, g := range existing {
 		if g.Phase == phase && g.Round == round && g.Seq == seq {
@@ -1257,21 +1433,93 @@ func gameToApiGame(g games.Game, names map[string]string) (Game, error) {
 	gameNo := g.GameNo
 
 	return Game{
-		EventId:     &eventID,
-		GameNo:      &gameNo,
-		Phase:       phase,
-		Round:       g.Round,
-		Seq:         g.Seq,
-		Status:      status,
-		SideA:       sideToApiSide(g.SideA, names),
-		SideB:       sideToApiSide(g.SideB, names),
-		ScoreA:      g.ScoreA,
-		ScoreB:      g.ScoreB,
-		Version:     &g.Version,
-		ForfeitSide: forfeitSlotToApi(g.ForfeitSide),
-		Notes:       g.Notes,
-		StartTime:   g.StartTime,
+		EventId:           &eventID,
+		GameNo:            &gameNo,
+		Phase:             phase,
+		Round:             g.Round,
+		Seq:               g.Seq,
+		Status:            status,
+		SideA:             sideToApiSide(g.SideA, names),
+		SideB:             sideToApiSide(g.SideB, names),
+		ScoreA:            g.ScoreA,
+		ScoreB:            g.ScoreB,
+		Version:           &g.Version,
+		ForfeitSide:       forfeitSlotToApi(g.ForfeitSide),
+		NextGameId:        g.NextGameID,
+		NextGameSlot:      nextSlotToApi(g.NextGameSlot),
+		LoserNextGameId:   g.LoserNextGameID,
+		LoserNextGameSlot: loserNextSlotToApi(g.LoserNextGameSlot),
+		PrevAId:           g.PrevAID,
+		PrevBId:           g.PrevBID,
+		PrevAOutcome:      feedOutcomeToApi(g.PrevAOutcome),
+		PrevBOutcome:      feedOutcomeToApi(g.PrevBOutcome),
+		Notes:             g.Notes,
+		MatchFormat:       matchFormatToApi(g.MatchFormat),
+		StartTime:         g.StartTime,
 	}, nil
+}
+
+// matchFormatToApi drops an empty format so the response does not carry a
+// meaningless object.
+func matchFormatToApi(format *games.MatchFormat) *MatchFormat {
+	if format == nil || format.Empty() {
+		return nil
+	}
+	return &MatchFormat{
+		TargetScore:      format.TargetScore,
+		TimeLimitSeconds: format.TimeLimitSeconds,
+		Notes:            format.Notes,
+	}
+}
+
+// matchFormatFromApi normalizes blank notes away and returns nil for an empty
+// object. Validation happens through Game.Validate (or an explicit early check
+// on generation) so the error shape stays consistent with the rest of the API.
+func matchFormatFromApi(format *MatchFormat) *games.MatchFormat {
+	if format == nil {
+		return nil
+	}
+	notes := format.Notes
+	if notes != nil {
+		trimmed := strings.TrimSpace(*notes)
+		if trimmed == "" {
+			notes = nil
+		} else {
+			notes = &trimmed
+		}
+	}
+	if format.TargetScore == nil && format.TimeLimitSeconds == nil && notes == nil {
+		return nil
+	}
+	return &games.MatchFormat{
+		TargetScore:      format.TargetScore,
+		TimeLimitSeconds: format.TimeLimitSeconds,
+		Notes:            notes,
+	}
+}
+
+func nextSlotToApi(slot *games.GameSlot) *GameNextGameSlot {
+	if slot == nil {
+		return nil
+	}
+	v := GameNextGameSlot(string(*slot))
+	return &v
+}
+
+func loserNextSlotToApi(slot *games.GameSlot) *GameLoserNextGameSlot {
+	if slot == nil {
+		return nil
+	}
+	v := GameLoserNextGameSlot(string(*slot))
+	return &v
+}
+
+func feedOutcomeToApi(outcome games.GameFeedOutcome) *GameFeedOutcome {
+	if outcome == "" {
+		return nil
+	}
+	v := GameFeedOutcome(string(outcome))
+	return &v
 }
 
 func sideToApiSide(s games.Side, names map[string]string) GameSide {
@@ -1282,6 +1530,14 @@ func sideToApiSide(s games.Side, names map[string]string) GameSide {
 		if name, ok := names[s.TeamID.String()]; ok {
 			side.TeamName = &name
 		}
+	}
+	if s.Seed != nil {
+		seed := *s.Seed
+		side.Seed = &seed
+	}
+	if s.AdvancedFrom != nil {
+		source := *s.AdvancedFrom
+		side.AdvancedFromGameId = &source
 	}
 	return side
 }

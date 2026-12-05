@@ -49,6 +49,9 @@ type eventDynamo struct {
 	ScheduleGeneration    int
 	LastGameNo            int
 	Tiebreakers           []string
+	ChampionTeamID        *string
+	PlayoffGeneration     int  `dynamodbav:",omitempty"`
+	PlayoffFieldSize      *int `dynamodbav:",omitempty"`
 }
 
 type eventMediaItemDynamo struct {
@@ -118,6 +121,9 @@ func newEventDynamo(event events.Event) eventDynamo {
 		ScheduleGeneration:   event.ScheduleGeneration,
 		LastGameNo:           event.LastGameNo,
 		Tiebreakers:          tiebreakersToDynamo(event.Tiebreakers),
+		ChampionTeamID:       uuidPtrToStringPtr(event.ChampionTeamID),
+		PlayoffGeneration:    event.PlayoffGeneration,
+		PlayoffFieldSize:     event.PlayoffFieldSize,
 	}
 }
 
@@ -163,6 +169,12 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		timeZone = time.UTC
 	}
 
+	var championTeamID *uuid.UUID
+	if event.ChampionTeamID != nil {
+		id := uuid.MustParse(*event.ChampionTeamID)
+		championTeamID = &id
+	}
+
 	return events.Event{
 		ID:            uuid.MustParse(event.ID),
 		Version:       event.Version,
@@ -189,6 +201,9 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		ScheduleGeneration: event.ScheduleGeneration,
 		LastGameNo:         event.LastGameNo,
 		Tiebreakers:        tiebreakersFromDynamo(event.Tiebreakers),
+		ChampionTeamID:     championTeamID,
+		PlayoffGeneration:  event.PlayoffGeneration,
+		PlayoffFieldSize:   event.PlayoffFieldSize,
 	}
 }
 

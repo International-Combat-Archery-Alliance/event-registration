@@ -12,6 +12,7 @@ const (
 	REASON_VERSION_CONFLICT                ErrorReason = "VERSION_CONFLICT"
 	REASON_PARTICIPATION_ALREADY_EXISTS    ErrorReason = "PARTICIPATION_ALREADY_EXISTS"
 	REASON_PARTICIPATION_DOES_NOT_EXIST    ErrorReason = "PARTICIPATION_DOES_NOT_EXIST"
+	REASON_QUALIFYING_LOCKED               ErrorReason = "QUALIFYING_LOCKED"
 	REASON_FAILED_TO_FETCH                 ErrorReason = "FAILED_TO_FETCH"
 	REASON_INVALID_TEAM                    ErrorReason = "INVALID_TEAM"
 	REASON_INVALID_CURSOR                  ErrorReason = "INVALID_CURSOR"
@@ -70,6 +71,10 @@ func NewParticipationAlreadyExistsError(message string, cause error) *Error {
 
 func NewParticipationDoesNotExistError(message string, cause error) *Error {
 	return newTeamError(REASON_PARTICIPATION_DOES_NOT_EXIST, message, cause)
+}
+
+func NewQualifyingLockedError(message string, cause error) *Error {
+	return newTeamError(REASON_QUALIFYING_LOCKED, message, cause)
 }
 
 func NewFailedToFetchError(message string, cause error) *Error {

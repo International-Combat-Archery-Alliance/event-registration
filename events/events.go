@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,9 +39,8 @@ type Event struct {
 	Status                EventStatus
 	// ScheduleGeneration counts accepted schedule writes. A generate takes its
 	// epoch only after the request validated and the schedule built, but the
-	// grant itself counts: a later storage failure can leave it advanced. It
-	// is an internal audit counter carried on the event item, not an API
-	// field.
+	// grant itself counts: a later write failure can leave it advanced. It is
+	// an internal audit counter, not part of the event body.
 	ScheduleGeneration int
 	// LastGameNo is the per-event high-water mark for game numbers. It never
 	// decreases, so a number is never recycled after a delete, and it makes
@@ -49,6 +49,20 @@ type Event struct {
 	// Tiebreakers is the per-event ordered comparator for standings and Swiss
 	// pairing (D34). Empty means games.DefaultTiebreakOrder().
 	Tiebreakers games.TiebreakOrder
+	// ChampionTeamID is the server-set winner of the playoff final. It is
+	// server state like Status: a PATCH carries it forward and can never set
+	// or clear it.
+	ChampionTeamID *uuid.UUID
+	// PlayoffGeneration is the playoff-bracket epoch marker. It is set when
+	// the first playoff bracket is generated and never cleared, so it makes
+	// the qualifying schedule permanently immutable once a bracket exists. It
+	// is an internal counter, not part of the event body.
+	PlayoffGeneration int
+	// PlayoffFieldSize is the number of teams the admin intends to seed into
+	// the single-elimination bracket. Nil means "not configured": the public
+	// projection stays hidden and generation falls back to every qualified
+	// team (up to the 16-team cap).
+	PlayoffFieldSize *int
 }
 
 type EventMediaType string
@@ -143,8 +157,8 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	}
 	nextStatus := event.Status
 	if nextStatus == "" {
-		// Status is optional in the API (old clients / pre-status rows):
-		// preserve the existing status.
+		// Status is optional (old clients / pre-status rows): preserve the
+		// existing status.
 		nextStatus = existingStatus
 	} else {
 		if !nextStatus.Valid() {
@@ -155,6 +169,33 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		}
 		if !AllowedTransition(existingStatus, nextStatus) {
 			err := NewInvalidStatusTransitionError("invalid event status transition", nil)
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+	}
+
+	// Once a bracket exists the qualifying order is frozen: tiebreakers and
+	// field size feed the seed/placement ranking, so changing them after
+	// generation would silently reinterpret the bracket.
+	if existingEvent.PlayoffGeneration > 0 {
+		if !sameIntPointer(event.PlayoffFieldSize, existingEvent.PlayoffFieldSize) ||
+			!slices.Equal(event.Tiebreakers, existingEvent.Tiebreakers) {
+			err := NewFinalizePreconditionError("tiebreakers and playoff field size are locked once a playoff bracket exists", nil)
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+	}
+
+	// Finalization is permanent for result-affecting metadata in this version.
+	// Body-only updates remain available for things like a name or media fix,
+	// but tiebreakers and playoff field size are part of the locked
+	// competitive record.
+	if existingStatus == EventStatusFinalized {
+		if !sameIntPointer(event.PlayoffFieldSize, existingEvent.PlayoffFieldSize) ||
+			!slices.Equal(event.Tiebreakers, existingEvent.Tiebreakers) {
+			err := NewFinalizePreconditionError("finalized events cannot change tiebreakers or playoff field size", nil)
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 			return Event{}, err
@@ -205,6 +246,9 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		ScheduleGeneration: existingEvent.ScheduleGeneration,
 		LastGameNo:         existingEvent.LastGameNo,
 		Tiebreakers:        event.Tiebreakers,
+		ChampionTeamID:     existingEvent.ChampionTeamID,
+		PlayoffGeneration:  existingEvent.PlayoffGeneration,
+		PlayoffFieldSize:   event.PlayoffFieldSize,
 	}
 
 	err = repo.UpdateEvent(ctx, updatedEvent)
@@ -228,6 +272,15 @@ func validateFinalizePrecondition(storedGames []games.Game) error {
 
 	var unresolved []string
 	for _, g := range storedGames {
+		if g.Phase == games.GamePhasePlayoff {
+			// Bracket semantics: a CANCELLED playoff game can never produce a
+			// placement, so it blocks finalize even though a qualifying
+			// CANCELLED game is settled (games.PlayoffResolved, RFC-0003 §6).
+			if !games.PlayoffResolved(g.Status) {
+				unresolved = append(unresolved, fmt.Sprintf("game %d (%s)", g.GameNo, g.Status))
+			}
+			continue
+		}
 		if !g.Status.Resolved() {
 			unresolved = append(unresolved, fmt.Sprintf("game %d (%s)", g.GameNo, g.Status))
 		}
@@ -239,4 +292,11 @@ func validateFinalizePrecondition(storedGames []games.Game) error {
 		), nil)
 	}
 	return nil
+}
+
+func sameIntPointer(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }

@@ -130,5 +130,3 @@ func TestPostEventsV1AdminTestMailerlite_CreateGroupFailure(t *testing.T) {
 		t.Errorf("expected 500 response, got %T", resp)
 	}
 }
-
-

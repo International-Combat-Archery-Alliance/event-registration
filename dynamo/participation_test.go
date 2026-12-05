@@ -261,3 +261,44 @@ func TestRemoveParticipation(t *testing.T) {
 		assert.False(t, itemExists(map[string]any{"PK": participationPK(eventID), "SK": participationSK(teamID)}))
 	})
 }
+
+func TestParticipationLockedAfterPlayoffMarker(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("seed is refused after a bracket marker", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		event := testGameEvent(eventID, events.EventStatusInProgress)
+		event.PlayoffGeneration = 1
+		require.NoError(t, db.CreateEvent(ctx, event))
+
+		participation, history := testParticipation(eventID, uuid.New())
+		err := db.SeedParticipation(ctx, participation, history, event.Version)
+		require.Error(t, err)
+		var teamErr *teams.Error
+		require.ErrorAs(t, err, &teamErr)
+		assert.Equal(t, teams.REASON_QUALIFYING_LOCKED, teamErr.Reason)
+	})
+
+	t.Run("remove is refused after a bracket marker", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		event := testGameEvent(eventID, events.EventStatusInProgress)
+		require.NoError(t, db.CreateEvent(ctx, event))
+
+		participation, history := testParticipation(eventID, uuid.New())
+		seedParticipation(t, ctx, participation, history)
+
+		stored, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
+		stored.PlayoffGeneration = 1
+		stored.Version++
+		require.NoError(t, db.UpdateEvent(ctx, stored))
+
+		err = db.RemoveParticipation(ctx, eventID, participation.TeamID, stored.Version)
+		require.Error(t, err)
+		var teamErr *teams.Error
+		require.ErrorAs(t, err, &teamErr)
+		assert.Equal(t, teams.REASON_QUALIFYING_LOCKED, teamErr.Reason)
+	})
+}
