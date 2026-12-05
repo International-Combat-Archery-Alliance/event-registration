@@ -1243,6 +1243,8 @@ func gameStatusToApiStatus(s games.GameStatus) (GameStatus, error) {
 	switch s {
 	case games.GameStatusScheduled:
 		return SCHEDULED, nil
+	case games.GameStatusInProgress:
+		return GameStatusINPROGRESS, nil
 	case games.GameStatusCompleted:
 		return COMPLETED, nil
 	case games.GameStatusForfeit:
@@ -1262,6 +1264,8 @@ func apiGameStatusToGameStatus(s GameStatus) (games.GameStatus, error) {
 	switch s {
 	case SCHEDULED:
 		return games.GameStatusScheduled, nil
+	case GameStatusINPROGRESS:
+		return games.GameStatusInProgress, nil
 	case COMPLETED:
 		return games.GameStatusCompleted, nil
 	case FORFEIT:

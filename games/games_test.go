@@ -197,6 +197,23 @@ func TestGameValidateStructure(t *testing.T) {
 }
 
 func TestGameValidateResults(t *testing.T) {
+	t.Run("in-progress allows partial live scores", func(t *testing.T) {
+		a, b := testTeams()
+		g := validScheduledGame()
+		g.Status = GameStatusInProgress
+		g.SideA, g.SideB = realSide(a), realSide(b)
+		require.NoError(t, g.Validate(), "0-0 start with no scores is legal")
+
+		g.ScoreA = intPtr(3)
+		require.NoError(t, g.Validate(), "one side may have scored while live")
+
+		g.ScoreB = intPtr(2)
+		require.NoError(t, g.Validate(), "both live scores are legal")
+
+		g.ForfeitSide = slotPtr(GameSlotA)
+		require.Error(t, g.Validate(), "a live game has no forfeit side")
+	})
+
 	t.Run("completed requires both scores and allows ties", func(t *testing.T) {
 		a, b := testTeams()
 
@@ -307,6 +324,7 @@ func TestGameValidateResults(t *testing.T) {
 
 func TestGameStatusResolved(t *testing.T) {
 	assert.False(t, GameStatusScheduled.Resolved())
+	assert.False(t, GameStatusInProgress.Resolved())
 	for _, s := range []GameStatus{
 		GameStatusCompleted, GameStatusForfeit, GameStatusDoubleForfeit,
 		GameStatusCancelled, GameStatusBye,
@@ -314,4 +332,18 @@ func TestGameStatusResolved(t *testing.T) {
 		assert.True(t, s.Resolved(), string(s))
 	}
 	assert.False(t, GameStatus("BOGUS").Resolved())
+}
+
+func TestGameStatusDeletable(t *testing.T) {
+	for _, s := range []GameStatus{
+		GameStatusScheduled, GameStatusBye, GameStatusCancelled,
+	} {
+		assert.True(t, s.Deletable(), string(s))
+	}
+	for _, s := range []GameStatus{
+		GameStatusInProgress, GameStatusCompleted, GameStatusForfeit,
+		GameStatusDoubleForfeit,
+	} {
+		assert.False(t, s.Deletable(), string(s))
+	}
 }

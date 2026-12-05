@@ -31,6 +31,7 @@ type GameStatus string
 
 const (
 	GameStatusScheduled     GameStatus = "SCHEDULED"
+	GameStatusInProgress    GameStatus = "IN_PROGRESS"
 	GameStatusCompleted     GameStatus = "COMPLETED"
 	GameStatusForfeit       GameStatus = "FORFEIT"
 	GameStatusDoubleForfeit GameStatus = "DOUBLE_FORFEIT"
@@ -41,8 +42,9 @@ const (
 // Valid reports whether s is a known status.
 func (s GameStatus) Valid() bool {
 	switch s {
-	case GameStatusScheduled, GameStatusCompleted, GameStatusForfeit,
-		GameStatusDoubleForfeit, GameStatusCancelled, GameStatusBye:
+	case GameStatusScheduled, GameStatusInProgress, GameStatusCompleted,
+		GameStatusForfeit, GameStatusDoubleForfeit, GameStatusCancelled,
+		GameStatusBye:
 		return true
 	default:
 		return false
@@ -50,15 +52,18 @@ func (s GameStatus) Valid() bool {
 }
 
 // Resolved reports whether the game counts as settled for the finalize
-// precondition: everything except SCHEDULED.
+// precondition: everything except SCHEDULED and IN_PROGRESS.
 func (s GameStatus) Resolved() bool {
-	return s.Valid() && s != GameStatusScheduled
+	return s.Valid() &&
+		s != GameStatusScheduled &&
+		s != GameStatusInProgress
 }
 
 // Deletable reports whether a schedule write may remove the row. SCHEDULED,
 // BYE, and CANCELLED rows carry no result (BYE and CANCELLED are not
 // results), so replace and the delete endpoint may sweep them. COMPLETED,
-// FORFEIT, and DOUBLE_FORFEIT are records and are never deletable.
+// FORFEIT, DOUBLE_FORFEIT, and IN_PROGRESS games are never deletable: the
+// first three are records, and a live game is actively being played.
 func (s GameStatus) Deletable() bool {
 	switch s {
 	case GameStatusScheduled, GameStatusBye, GameStatusCancelled:
@@ -250,6 +255,15 @@ func (g Game) Validate() error {
 		}
 		if g.SideA.Real() && g.SideB.Real() && *g.SideA.TeamID == *g.SideB.TeamID {
 			return NewInvalidGameResultError("game sides must be distinct teams", nil)
+		}
+	case GameStatusInProgress:
+		if err := requireContestedSides(g); err != nil {
+			return err
+		}
+		// Live scores are drafts: either side may be absent while play is
+		// ongoing, and they never feed standings until COMPLETED.
+		if g.ForfeitSide != nil {
+			return NewInvalidGameResultError("in-progress game must not carry a forfeit side", nil)
 		}
 	case GameStatusCompleted:
 		if err := requireContestedSides(g); err != nil {

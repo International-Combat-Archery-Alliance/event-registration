@@ -1548,6 +1548,7 @@ components:
       type: string
       enum:
         - SCHEDULED
+        - IN_PROGRESS
         - COMPLETED
         - FORFEIT
         - DOUBLE_FORFEIT
