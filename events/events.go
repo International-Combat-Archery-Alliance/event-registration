@@ -2,6 +2,8 @@ package events
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Rhymond/go-money"
@@ -9,6 +11,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+
+	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 )
 
 var tracer = otel.Tracer("github.com/International-Combat-Archery-Alliance/event-registration/events")
@@ -31,6 +35,20 @@ type Event struct {
 	ImageName             *string
 	Media                 []EventMediaItem
 	MailingListGroupID    *string
+	Status                EventStatus
+	// ScheduleGeneration counts accepted schedule writes. A generate takes its
+	// epoch only after the request validated and the schedule built, but the
+	// grant itself counts: a later storage failure can leave it advanced. It
+	// is an internal audit counter carried on the event item, not an API
+	// field.
+	ScheduleGeneration int
+	// LastGameNo is the per-event high-water mark for game numbers. It never
+	// decreases, so a number is never recycled after a delete, and it makes
+	// minting exact under the schedule-write guard.
+	LastGameNo int
+	// Tiebreakers is the per-event ordered comparator for standings and Swiss
+	// pairing (D34). Empty means games.DefaultTiebreakOrder().
+	Tiebreakers games.TiebreakOrder
 }
 
 type EventMediaType string
@@ -98,6 +116,9 @@ type Repository interface {
 	GetEvents(ctx context.Context, limit int32, cursor *string) (GetEventsResponse, error)
 	CreateEvent(ctx context.Context, event Event) error
 	UpdateEvent(ctx context.Context, event Event) error
+	// ListGamesForEvent is read by the FINALIZED transition precondition:
+	// finalize is refused while any game is still unresolved.
+	ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
 }
 
 func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event) (Event, error) {
@@ -111,6 +132,51 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return Event{}, err
+	}
+
+	existingStatus := existingEvent.Status.NormalizeDefault()
+	if !existingStatus.Valid() {
+		err := NewInvalidEventStatusError("invalid existing event status", nil)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return Event{}, err
+	}
+	nextStatus := event.Status
+	if nextStatus == "" {
+		// Status is optional in the API (old clients / pre-status rows):
+		// preserve the existing status.
+		nextStatus = existingStatus
+	} else {
+		if !nextStatus.Valid() {
+			err := NewInvalidEventStatusError("invalid event status", nil)
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+		if !AllowedTransition(existingStatus, nextStatus) {
+			err := NewInvalidStatusTransitionError("invalid event status transition", nil)
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+	}
+
+	// Finalize is a precondition, not just a status flip: an event may only
+	// be locked once every game is settled. Re-patching an already FINALIZED
+	// event keeps working without the check so legacy/backfilled rows that
+	// predate this guard remain editable for body-only updates.
+	if nextStatus == EventStatusFinalized && existingStatus != EventStatusFinalized {
+		storedGames, err := repo.ListGamesForEvent(ctx, id)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+		if err := validateFinalizePrecondition(storedGames); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
 	}
 
 	updatedEvent := Event{
@@ -131,6 +197,14 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		ImageName:             event.ImageName,
 		Media:                 event.Media,
 		MailingListGroupID:    existingEvent.MailingListGroupID,
+		Status:                nextStatus,
+		// Schedule counters are schedule state, not event-body fields: a PATCH
+		// must carry them forward or the next schedule write would restart
+		// minting from zero. Tiebreakers are body fields: the PATCH body is a
+		// full replacement, and an absent list means the default order.
+		ScheduleGeneration: existingEvent.ScheduleGeneration,
+		LastGameNo:         existingEvent.LastGameNo,
+		Tiebreakers:        event.Tiebreakers,
 	}
 
 	err = repo.UpdateEvent(ctx, updatedEvent)
@@ -141,4 +215,28 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	}
 
 	return updatedEvent, nil
+}
+
+// validateFinalizePrecondition refuses locking an event whose schedule is not
+// settled. Zero games is refused too (RFC-0002 §9: do not mark an event
+// FINALIZED before its games are entered); a backfill still creates such an
+// event as FINALIZED through POST, which is deliberately not this path.
+func validateFinalizePrecondition(storedGames []games.Game) error {
+	if len(storedGames) == 0 {
+		return NewFinalizePreconditionError("Cannot finalize an event with no games; generate or add a schedule first", nil)
+	}
+
+	var unresolved []string
+	for _, g := range storedGames {
+		if !g.Status.Resolved() {
+			unresolved = append(unresolved, fmt.Sprintf("game %d (%s)", g.GameNo, g.Status))
+		}
+	}
+	if len(unresolved) > 0 {
+		return NewFinalizePreconditionError(fmt.Sprintf(
+			"Cannot finalize: %d unresolved game(s): %s; record or cancel them first",
+			len(unresolved), strings.Join(unresolved, ", "),
+		), nil)
+	}
+	return nil
 }

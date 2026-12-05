@@ -35,6 +35,7 @@ const (
 	AlreadyExists        ErrorCode = "AlreadyExists"
 	AuthError            ErrorCode = "AuthError"
 	CaptchaInvalid       ErrorCode = "CaptchaInvalid"
+	Conflict             ErrorCode = "Conflict"
 	EmptyBody            ErrorCode = "EmptyBody"
 	InputValidationError ErrorCode = "InputValidationError"
 	InternalError        ErrorCode = "InternalError"
@@ -77,6 +78,13 @@ const (
 	EventMediaTypeVideo        EventMediaType = "video"
 )
 
+// Defines values for EventStatus.
+const (
+	EventStatusFINALIZED  EventStatus = "FINALIZED"
+	EventStatusINPROGRESS EventStatus = "IN_PROGRESS"
+	EventStatusOPENED     EventStatus = "OPENED"
+)
+
 // Defines values for ExperienceLevel.
 const (
 	Advanced     ExperienceLevel = "Advanced"
@@ -84,10 +92,68 @@ const (
 	Novice       ExperienceLevel = "Novice"
 )
 
+// Defines values for GameForfeitSide.
+const (
+	GameForfeitSideA GameForfeitSide = "A"
+	GameForfeitSideB GameForfeitSide = "B"
+)
+
+// Defines values for GameFormat.
+const (
+	ROUNDROBIN GameFormat = "ROUND_ROBIN"
+	SWISS      GameFormat = "SWISS"
+)
+
+// Defines values for GamePhase.
+const (
+	PLAYOFF    GamePhase = "PLAYOFF"
+	QUALIFYING GamePhase = "QUALIFYING"
+)
+
+// Defines values for GameResultRequestForfeitSide.
+const (
+	GameResultRequestForfeitSideA GameResultRequestForfeitSide = "A"
+	GameResultRequestForfeitSideB GameResultRequestForfeitSide = "B"
+)
+
+// Defines values for GameStatus.
+const (
+	GameStatusBYE           GameStatus = "BYE"
+	GameStatusCANCELLED     GameStatus = "CANCELLED"
+	GameStatusCOMPLETED     GameStatus = "COMPLETED"
+	GameStatusDOUBLEFORFEIT GameStatus = "DOUBLE_FORFEIT"
+	GameStatusFORFEIT       GameStatus = "FORFEIT"
+	GameStatusINPROGRESS    GameStatus = "IN_PROGRESS"
+	GameStatusSCHEDULED     GameStatus = "SCHEDULED"
+)
+
+// Defines values for ParticipationStatus.
+const (
+	CONFIRMED  ParticipationStatus = "CONFIRMED"
+	DNS        ParticipationStatus = "DNS"
+	REGISTERED ParticipationStatus = "REGISTERED"
+	WITHDRAWN  ParticipationStatus = "WITHDRAWN"
+)
+
 // Defines values for RegistrationType.
 const (
 	ByIndividual RegistrationType = "ByIndividual"
 	ByTeam       RegistrationType = "ByTeam"
+)
+
+// Defines values for TeamStatus.
+const (
+	ACTIVE   TeamStatus = "ACTIVE"
+	ARCHIVED TeamStatus = "ARCHIVED"
+)
+
+// Defines values for Tiebreaker.
+const (
+	DRAWS Tiebreaker = "DRAWS"
+	NAME  Tiebreaker = "NAME"
+	NET   Tiebreaker = "NET"
+	PF    Tiebreaker = "PF"
+	WINS  Tiebreaker = "WINS"
 )
 
 // Address defines model for Address.
@@ -106,6 +172,16 @@ type Address struct {
 
 	// Street Street address
 	Street string `json:"street"`
+}
+
+// CreateGameRequest defines model for CreateGameRequest.
+type CreateGameRequest struct {
+	Notes     *string       `json:"notes"`
+	Round     int           `json:"round"`
+	Seq       int           `json:"seq"`
+	SideA     GameSideInput `json:"sideA"`
+	SideB     GameSideInput `json:"sideB"`
+	StartTime *time.Time    `json:"startTime"`
 }
 
 // Error defines model for Error.
@@ -133,6 +209,12 @@ type Event struct {
 	RulesDocLink          *string                   `json:"rulesDocLink,omitempty"`
 	SignUpStats           *SignUpStats              `json:"signUpStats,omitempty"`
 	StartTime             time.Time                 `json:"startTime"`
+
+	// Status Lifecycle state of an event (RFC-0002 §3). Optional in the API; defaults server-side to OPENED.
+	Status *EventStatus `json:"status,omitempty"`
+
+	// Tiebreakers Ordered tiebreak keys for standings and Swiss pairing (D34). Omitted or empty means the default NET, WINS, PF, NAME.
+	Tiebreakers *[]Tiebreaker `json:"tiebreakers,omitempty"`
 
 	// TimeZone Time zone of the event. Defaults to UTC if not set.
 	TimeZone *string `json:"timeZone,omitempty"`
@@ -169,8 +251,102 @@ type EventRegistrationOption struct {
 	RegistrationType RegistrationType `json:"registrationType"`
 }
 
+// EventStatus Lifecycle state of an event (RFC-0002 §3). Optional in the API; defaults server-side to OPENED.
+type EventStatus string
+
+// EventTeam One event participation joined with its team record.
+type EventTeam struct {
+	Participation Participation `json:"participation"`
+	Team          Team          `json:"team"`
+}
+
 // ExperienceLevel defines model for ExperienceLevel.
 type ExperienceLevel string
+
+// Game defines model for Game.
+type Game struct {
+	EventId     *openapi_types.UUID `json:"eventId,omitempty"`
+	ForfeitSide *GameForfeitSide    `json:"forfeitSide"`
+
+	// GameNo Per-event, admin-facing game number. Minted from the event's monotonic high-water mark, never renumbered or recycled.
+	GameNo    *int       `json:"gameNo,omitempty"`
+	Notes     *string    `json:"notes"`
+	Phase     GamePhase  `json:"phase"`
+	Round     int        `json:"round"`
+	ScoreA    *int       `json:"scoreA"`
+	ScoreB    *int       `json:"scoreB"`
+	Seq       int        `json:"seq"`
+	SideA     GameSide   `json:"sideA"`
+	SideB     GameSide   `json:"sideB"`
+	StartTime *time.Time `json:"startTime"`
+	Status    GameStatus `json:"status"`
+	Version   *int       `json:"version,omitempty"`
+}
+
+// GameForfeitSide defines model for Game.ForfeitSide.
+type GameForfeitSide string
+
+// GameFormat defines model for GameFormat.
+type GameFormat string
+
+// GamePhase defines model for GamePhase.
+type GamePhase string
+
+// GameResultRequest defines model for GameResultRequest.
+type GameResultRequest struct {
+	ForfeitSide *GameResultRequestForfeitSide `json:"forfeitSide"`
+	ScoreA      *int                          `json:"scoreA"`
+	ScoreB      *int                          `json:"scoreB"`
+	Status      GameStatus                    `json:"status"`
+
+	// Version Expected game version for optimistic concurrency.
+	Version int `json:"version"`
+}
+
+// GameResultRequestForfeitSide defines model for GameResultRequest.ForfeitSide.
+type GameResultRequestForfeitSide string
+
+// GameScheduleRequest defines model for GameScheduleRequest.
+type GameScheduleRequest struct {
+	Notes     *string       `json:"notes"`
+	Round     int           `json:"round"`
+	Seq       int           `json:"seq"`
+	SideA     GameSideInput `json:"sideA"`
+	SideB     GameSideInput `json:"sideB"`
+	StartTime *time.Time    `json:"startTime"`
+
+	// Version Expected game version for optimistic concurrency.
+	Version int `json:"version"`
+}
+
+// GameSide defines model for GameSide.
+type GameSide struct {
+	IsBye    *bool               `json:"isBye,omitempty"`
+	TeamId   *openapi_types.UUID `json:"teamId"`
+	TeamName *string             `json:"teamName"`
+}
+
+// GameSideInput defines model for GameSideInput.
+type GameSideInput struct {
+	TeamId *openapi_types.UUID `json:"teamId"`
+}
+
+// GameStatus defines model for GameStatus.
+type GameStatus string
+
+// GenerateRequest defines model for GenerateRequest.
+type GenerateRequest struct {
+	Format GameFormat `json:"format"`
+
+	// Mirror Double round robin with swapped sides (ROUND_ROBIN only).
+	Mirror *bool `json:"mirror,omitempty"`
+
+	// Replace Per-format replace. ROUND_ROBIN sweeps unplayed rows, then regenerates around recorded results. SWISS appends by default; replace + round regenerates only that round, preserving its recorded results.
+	Replace *bool `json:"replace,omitempty"`
+
+	// Round Swiss round to generate; defaults to the next ungenerated round (maxRound + 1). Without replace it must be exactly maxRound + 1.
+	Round *int `json:"round,omitempty"`
+}
 
 // IndividualRegistration defines model for IndividualRegistration.
 type IndividualRegistration struct {
@@ -198,6 +374,23 @@ type Money struct {
 	Amount   int    `json:"amount"`
 	Currency string `json:"currency"`
 }
+
+// Participation defines model for Participation.
+type Participation struct {
+	EventId           *openapi_types.UUID `json:"eventId,omitempty"`
+	RosterSizeAtEvent int                 `json:"rosterSizeAtEvent"`
+
+	// RosterSnapshot Player UUIDs frozen at entry. Empty in the MVP (no player-profiles yet).
+	RosterSnapshot []openapi_types.UUID `json:"rosterSnapshot"`
+
+	// Status Lifecycle state of a team's event entry. Seeded CONFIRMED in the MVP bypass.
+	Status  ParticipationStatus `json:"status"`
+	TeamId  *openapi_types.UUID `json:"teamId,omitempty"`
+	Version *int                `json:"version,omitempty"`
+}
+
+// ParticipationStatus Lifecycle state of a team's event entry. Seeded CONFIRMED in the MVP bypass.
+type ParticipationStatus string
 
 // PlayerInfo defines model for PlayerInfo.
 type PlayerInfo struct {
@@ -235,6 +428,39 @@ type SignUpStats struct {
 	NumTotalPlayers    int `json:"numTotalPlayers"`
 }
 
+// Standing defines model for Standing.
+type Standing struct {
+	Dns    bool `json:"dns"`
+	Draws  int  `json:"draws"`
+	Gp     int  `json:"gp"`
+	Losses int  `json:"losses"`
+	Net    int  `json:"net"`
+	Pa     int  `json:"pa"`
+	Pf     int  `json:"pf"`
+
+	// QualifyingRank 1-based qualifying order; zero when DNS.
+	QualifyingRank int                `json:"qualifyingRank"`
+	TeamId         openapi_types.UUID `json:"teamId"`
+	TeamName       string             `json:"teamName"`
+	Wins           int                `json:"wins"`
+}
+
+// Team defines model for Team.
+type Team struct {
+	// CaptainPlayerId Player UUID of the captain. Nullable in the MVP; unverified until player-profiles lands.
+	CaptainPlayerId *openapi_types.UUID `json:"captainPlayerId"`
+
+	// Colors Optional ordered team colors (primary first) used for quick visual identification and gradients.
+	Colors    *[]string           `json:"colors,omitempty"`
+	CreatedAt *time.Time          `json:"createdAt,omitempty"`
+	HomeCity  string              `json:"homeCity"`
+	Id        *openapi_types.UUID `json:"id,omitempty"`
+	Name      string              `json:"name"`
+	Status    *TeamStatus         `json:"status,omitempty"`
+	UpdatedAt *time.Time          `json:"updatedAt,omitempty"`
+	Version   *int                `json:"version,omitempty"`
+}
+
 // TeamRegistration defines model for TeamRegistration.
 type TeamRegistration struct {
 	CaptainEmail     openapi_types.Email `json:"captainEmail"`
@@ -248,6 +474,27 @@ type TeamRegistration struct {
 	TeamName         string              `json:"teamName"`
 	Version          *int                `json:"version,omitempty"`
 }
+
+// TeamStatus Lifecycle state of a team. Set server-side on create; Team.status is readOnly so the create body does not need it and cannot set it.
+type TeamStatus string
+
+// TeamUpdateRequest defines model for TeamUpdateRequest.
+type TeamUpdateRequest struct {
+	// Colors New ordered display colors; an empty array clears them.
+	Colors *[]string `json:"colors,omitempty"`
+
+	// HomeCity New home city. Omit to keep the current city.
+	HomeCity *string `json:"homeCity,omitempty"`
+
+	// Name New team name. Omit to keep the current name.
+	Name *string `json:"name,omitempty"`
+
+	// Version Expected team version for optimistic concurrency.
+	Version int `json:"version"`
+}
+
+// Tiebreaker One standings/Swiss comparator key (D34). NET compares score differential, WINS wins, DRAWS draws, PF points for, NAME display name (ascending, final fallback is team ID).
+type Tiebreaker string
 
 // GetEventsV1Params defines parameters for GetEventsV1.
 type GetEventsV1Params struct {
@@ -273,6 +520,15 @@ type PostEventsV1AdminTestMailerliteJSONBody struct {
 
 	// TeamName Team name required when registrationType is ByTeam.
 	TeamName *string `json:"teamName,omitempty"`
+}
+
+// GetEventsV1TeamsParams defines parameters for GetEventsV1Teams.
+type GetEventsV1TeamsParams struct {
+	// Cursor Cursor of where to start from
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit Max amount of teams to fetch
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // PostEventsV1EventIdRegisterParams defines parameters for PostEventsV1EventIdRegister.
@@ -304,6 +560,24 @@ type PostEventsV1AdminTestEmailJSONRequestBody PostEventsV1AdminTestEmailJSONBod
 
 // PostEventsV1AdminTestMailerliteJSONRequestBody defines body for PostEventsV1AdminTestMailerlite for application/json ContentType.
 type PostEventsV1AdminTestMailerliteJSONRequestBody PostEventsV1AdminTestMailerliteJSONBody
+
+// PostEventsV1TeamsJSONRequestBody defines body for PostEventsV1Teams for application/json ContentType.
+type PostEventsV1TeamsJSONRequestBody = Team
+
+// PatchEventsV1TeamsByIdTeamIdJSONRequestBody defines body for PatchEventsV1TeamsByIdTeamId for application/json ContentType.
+type PatchEventsV1TeamsByIdTeamIdJSONRequestBody = TeamUpdateRequest
+
+// PostEventsV1EventIdGamesJSONRequestBody defines body for PostEventsV1EventIdGames for application/json ContentType.
+type PostEventsV1EventIdGamesJSONRequestBody = CreateGameRequest
+
+// PostEventsV1EventIdGamesGenerateJSONRequestBody defines body for PostEventsV1EventIdGamesGenerate for application/json ContentType.
+type PostEventsV1EventIdGamesGenerateJSONRequestBody = GenerateRequest
+
+// PutEventsV1EventIdGamesGameNoJSONRequestBody defines body for PutEventsV1EventIdGamesGameNo for application/json ContentType.
+type PutEventsV1EventIdGamesGameNoJSONRequestBody = GameScheduleRequest
+
+// PutEventsV1EventIdGamesGameNoResultJSONRequestBody defines body for PutEventsV1EventIdGamesGameNoResult for application/json ContentType.
+type PutEventsV1EventIdGamesGameNoResultJSONRequestBody = GameResultRequest
 
 // PostEventsV1EventIdRegisterJSONRequestBody defines body for PostEventsV1EventIdRegister for application/json ContentType.
 type PostEventsV1EventIdRegisterJSONRequestBody = Registration
@@ -423,6 +697,36 @@ type ServerInterface interface {
 	// Test MailerLite integration
 	// (POST /events/v1/admin/test-mailerlite)
 	PostEventsV1AdminTestMailerlite(w http.ResponseWriter, r *http.Request)
+	// List teams
+	// (GET /events/v1/teams)
+	GetEventsV1Teams(w http.ResponseWriter, r *http.Request, params GetEventsV1TeamsParams)
+	// Create a new team
+	// (POST /events/v1/teams)
+	PostEventsV1Teams(w http.ResponseWriter, r *http.Request)
+	// Get a team
+	// (GET /events/v1/teams/by-id/{teamId})
+	GetEventsV1TeamsByIdTeamId(w http.ResponseWriter, r *http.Request, teamId openapi_types.UUID)
+	// Update a team
+	// (PATCH /events/v1/teams/by-id/{teamId})
+	PatchEventsV1TeamsByIdTeamId(w http.ResponseWriter, r *http.Request, teamId openapi_types.UUID)
+	// Get an event schedule
+	// (GET /events/v1/{eventId}/games)
+	GetEventsV1EventIdGames(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID)
+	// Create a game by hand
+	// (POST /events/v1/{eventId}/games)
+	PostEventsV1EventIdGames(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID)
+	// Generate a schedule from CONFIRMED teams
+	// (POST /events/v1/{eventId}/games/generate)
+	PostEventsV1EventIdGamesGenerate(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID)
+	// Delete a SCHEDULED game
+	// (DELETE /events/v1/{eventId}/games/{gameNo})
+	DeleteEventsV1EventIdGamesGameNo(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, gameNo int)
+	// Edit a SCHEDULED game's schedule fields
+	// (PUT /events/v1/{eventId}/games/{gameNo})
+	PutEventsV1EventIdGamesGameNo(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, gameNo int)
+	// Enter a game result
+	// (PUT /events/v1/{eventId}/games/{gameNo}/result)
+	PutEventsV1EventIdGamesGameNoResult(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, gameNo int)
 	// Sign up for an event
 	// (POST /events/v1/{eventId}/register)
 	PostEventsV1EventIdRegister(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, params PostEventsV1EventIdRegisterParams)
@@ -432,6 +736,18 @@ type ServerInterface interface {
 	// Sign up for an event
 	// (POST /events/v1/{eventId}/registrations)
 	PostEventsV1EventIdRegistrations(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, params PostEventsV1EventIdRegistrationsParams)
+	// Get derived standings
+	// (GET /events/v1/{eventId}/standings)
+	GetEventsV1EventIdStandings(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID)
+	// List teams participating in an event
+	// (GET /events/v1/{eventId}/teams)
+	GetEventsV1EventIdTeams(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID)
+	// Remove a team from an event
+	// (DELETE /events/v1/{eventId}/teams/{teamId})
+	DeleteEventsV1EventIdTeamsTeamId(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, teamId openapi_types.UUID)
+	// Seed a CONFIRMED participation (MVP admin bypass)
+	// (POST /events/v1/{eventId}/teams/{teamId}/seed)
+	PostEventsV1EventIdTeamsTeamIdSeed(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, teamId openapi_types.UUID)
 	// Get an event
 	// (GET /events/v1/{id})
 	GetEventsV1Id(w http.ResponseWriter, r *http.Request, id openapi_types.UUID)
@@ -634,6 +950,338 @@ func (siw *ServerInterfaceWrapper) PostEventsV1AdminTestMailerlite(w http.Respon
 	handler.ServeHTTP(w, r)
 }
 
+// GetEventsV1Teams operation middleware
+func (siw *ServerInterfaceWrapper) GetEventsV1Teams(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetEventsV1TeamsParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "cursor", r.URL.Query(), &params.Cursor)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEventsV1Teams(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostEventsV1Teams operation middleware
+func (siw *ServerInterfaceWrapper) PostEventsV1Teams(w http.ResponseWriter, r *http.Request) {
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostEventsV1Teams(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetEventsV1TeamsByIdTeamId operation middleware
+func (siw *ServerInterfaceWrapper) GetEventsV1TeamsByIdTeamId(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "teamId" -------------
+	var teamId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "teamId", r.PathValue("teamId"), &teamId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "teamId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEventsV1TeamsByIdTeamId(w, r, teamId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PatchEventsV1TeamsByIdTeamId operation middleware
+func (siw *ServerInterfaceWrapper) PatchEventsV1TeamsByIdTeamId(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "teamId" -------------
+	var teamId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "teamId", r.PathValue("teamId"), &teamId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "teamId", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PatchEventsV1TeamsByIdTeamId(w, r, teamId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetEventsV1EventIdGames operation middleware
+func (siw *ServerInterfaceWrapper) GetEventsV1EventIdGames(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEventsV1EventIdGames(w, r, eventId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostEventsV1EventIdGames operation middleware
+func (siw *ServerInterfaceWrapper) PostEventsV1EventIdGames(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostEventsV1EventIdGames(w, r, eventId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostEventsV1EventIdGamesGenerate operation middleware
+func (siw *ServerInterfaceWrapper) PostEventsV1EventIdGamesGenerate(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostEventsV1EventIdGamesGenerate(w, r, eventId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteEventsV1EventIdGamesGameNo operation middleware
+func (siw *ServerInterfaceWrapper) DeleteEventsV1EventIdGamesGameNo(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "gameNo" -------------
+	var gameNo int
+
+	err = runtime.BindStyledParameterWithOptions("simple", "gameNo", r.PathValue("gameNo"), &gameNo, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "gameNo", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteEventsV1EventIdGamesGameNo(w, r, eventId, gameNo)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutEventsV1EventIdGamesGameNo operation middleware
+func (siw *ServerInterfaceWrapper) PutEventsV1EventIdGamesGameNo(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "gameNo" -------------
+	var gameNo int
+
+	err = runtime.BindStyledParameterWithOptions("simple", "gameNo", r.PathValue("gameNo"), &gameNo, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "gameNo", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutEventsV1EventIdGamesGameNo(w, r, eventId, gameNo)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutEventsV1EventIdGamesGameNoResult operation middleware
+func (siw *ServerInterfaceWrapper) PutEventsV1EventIdGamesGameNoResult(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "gameNo" -------------
+	var gameNo int
+
+	err = runtime.BindStyledParameterWithOptions("simple", "gameNo", r.PathValue("gameNo"), &gameNo, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "gameNo", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutEventsV1EventIdGamesGameNoResult(w, r, eventId, gameNo)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // PostEventsV1EventIdRegister operation middleware
 func (siw *ServerInterfaceWrapper) PostEventsV1EventIdRegister(w http.ResponseWriter, r *http.Request) {
 
@@ -783,6 +1431,140 @@ func (siw *ServerInterfaceWrapper) PostEventsV1EventIdRegistrations(w http.Respo
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PostEventsV1EventIdRegistrations(w, r, eventId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetEventsV1EventIdStandings operation middleware
+func (siw *ServerInterfaceWrapper) GetEventsV1EventIdStandings(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEventsV1EventIdStandings(w, r, eventId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetEventsV1EventIdTeams operation middleware
+func (siw *ServerInterfaceWrapper) GetEventsV1EventIdTeams(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEventsV1EventIdTeams(w, r, eventId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteEventsV1EventIdTeamsTeamId operation middleware
+func (siw *ServerInterfaceWrapper) DeleteEventsV1EventIdTeamsTeamId(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "teamId" -------------
+	var teamId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "teamId", r.PathValue("teamId"), &teamId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "teamId", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteEventsV1EventIdTeamsTeamId(w, r, eventId, teamId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostEventsV1EventIdTeamsTeamIdSeed operation middleware
+func (siw *ServerInterfaceWrapper) PostEventsV1EventIdTeamsTeamIdSeed(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "teamId" -------------
+	var teamId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "teamId", r.PathValue("teamId"), &teamId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "teamId", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostEventsV1EventIdTeamsTeamIdSeed(w, r, eventId, teamId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -976,9 +1758,23 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/admin/registrations/{eventId}/{email}/notify", wrapper.PostEventsV1AdminRegistrationsEventIdEmailNotify)
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/admin/test-email", wrapper.PostEventsV1AdminTestEmail)
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/admin/test-mailerlite", wrapper.PostEventsV1AdminTestMailerlite)
+	m.HandleFunc("GET "+options.BaseURL+"/events/v1/teams", wrapper.GetEventsV1Teams)
+	m.HandleFunc("POST "+options.BaseURL+"/events/v1/teams", wrapper.PostEventsV1Teams)
+	m.HandleFunc("GET "+options.BaseURL+"/events/v1/teams/by-id/{teamId}", wrapper.GetEventsV1TeamsByIdTeamId)
+	m.HandleFunc("PATCH "+options.BaseURL+"/events/v1/teams/by-id/{teamId}", wrapper.PatchEventsV1TeamsByIdTeamId)
+	m.HandleFunc("GET "+options.BaseURL+"/events/v1/{eventId}/games", wrapper.GetEventsV1EventIdGames)
+	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/games", wrapper.PostEventsV1EventIdGames)
+	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/games/generate", wrapper.PostEventsV1EventIdGamesGenerate)
+	m.HandleFunc("DELETE "+options.BaseURL+"/events/v1/{eventId}/games/{gameNo}", wrapper.DeleteEventsV1EventIdGamesGameNo)
+	m.HandleFunc("PUT "+options.BaseURL+"/events/v1/{eventId}/games/{gameNo}", wrapper.PutEventsV1EventIdGamesGameNo)
+	m.HandleFunc("PUT "+options.BaseURL+"/events/v1/{eventId}/games/{gameNo}/result", wrapper.PutEventsV1EventIdGamesGameNoResult)
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/register", wrapper.PostEventsV1EventIdRegister)
 	m.HandleFunc("GET "+options.BaseURL+"/events/v1/{eventId}/registrations", wrapper.GetEventsV1EventIdRegistrations)
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/registrations", wrapper.PostEventsV1EventIdRegistrations)
+	m.HandleFunc("GET "+options.BaseURL+"/events/v1/{eventId}/standings", wrapper.GetEventsV1EventIdStandings)
+	m.HandleFunc("GET "+options.BaseURL+"/events/v1/{eventId}/teams", wrapper.GetEventsV1EventIdTeams)
+	m.HandleFunc("DELETE "+options.BaseURL+"/events/v1/{eventId}/teams/{teamId}", wrapper.DeleteEventsV1EventIdTeamsTeamId)
+	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/teams/{teamId}/seed", wrapper.PostEventsV1EventIdTeamsTeamIdSeed)
 	m.HandleFunc("GET "+options.BaseURL+"/events/v1/{id}", wrapper.GetEventsV1Id)
 	m.HandleFunc("PATCH "+options.BaseURL+"/events/v1/{id}", wrapper.PatchEventsV1Id)
 
@@ -1236,6 +2032,516 @@ func (response PostEventsV1AdminTestMailerlite500JSONResponse) VisitPostEventsV1
 	return json.NewEncoder(w).Encode(response)
 }
 
+type GetEventsV1TeamsRequestObject struct {
+	Params GetEventsV1TeamsParams
+}
+
+type GetEventsV1TeamsResponseObject interface {
+	VisitGetEventsV1TeamsResponse(w http.ResponseWriter) error
+}
+
+type GetEventsV1Teams200JSONResponse struct {
+	Cursor      *string `json:"cursor,omitempty"`
+	HasNextPage bool    `json:"hasNextPage"`
+	Teams       []Team  `json:"teams"`
+}
+
+func (response GetEventsV1Teams200JSONResponse) VisitGetEventsV1TeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1Teams400JSONResponse Error
+
+func (response GetEventsV1Teams400JSONResponse) VisitGetEventsV1TeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1Teams500JSONResponse Error
+
+func (response GetEventsV1Teams500JSONResponse) VisitGetEventsV1TeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1TeamsRequestObject struct {
+	Body *PostEventsV1TeamsJSONRequestBody
+}
+
+type PostEventsV1TeamsResponseObject interface {
+	VisitPostEventsV1TeamsResponse(w http.ResponseWriter) error
+}
+
+type PostEventsV1Teams200JSONResponse Team
+
+func (response PostEventsV1Teams200JSONResponse) VisitPostEventsV1TeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1Teams400JSONResponse Error
+
+func (response PostEventsV1Teams400JSONResponse) VisitPostEventsV1TeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1Teams409JSONResponse Error
+
+func (response PostEventsV1Teams409JSONResponse) VisitPostEventsV1TeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1Teams500JSONResponse Error
+
+func (response PostEventsV1Teams500JSONResponse) VisitPostEventsV1TeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1TeamsByIdTeamIdRequestObject struct {
+	TeamId openapi_types.UUID `json:"teamId"`
+}
+
+type GetEventsV1TeamsByIdTeamIdResponseObject interface {
+	VisitGetEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error
+}
+
+type GetEventsV1TeamsByIdTeamId200JSONResponse struct {
+	Team Team `json:"team"`
+}
+
+func (response GetEventsV1TeamsByIdTeamId200JSONResponse) VisitGetEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1TeamsByIdTeamId400JSONResponse Error
+
+func (response GetEventsV1TeamsByIdTeamId400JSONResponse) VisitGetEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1TeamsByIdTeamId404JSONResponse Error
+
+func (response GetEventsV1TeamsByIdTeamId404JSONResponse) VisitGetEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1TeamsByIdTeamId500JSONResponse Error
+
+func (response GetEventsV1TeamsByIdTeamId500JSONResponse) VisitGetEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PatchEventsV1TeamsByIdTeamIdRequestObject struct {
+	TeamId openapi_types.UUID `json:"teamId"`
+	Body   *PatchEventsV1TeamsByIdTeamIdJSONRequestBody
+}
+
+type PatchEventsV1TeamsByIdTeamIdResponseObject interface {
+	VisitPatchEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error
+}
+
+type PatchEventsV1TeamsByIdTeamId200JSONResponse struct {
+	Team Team `json:"team"`
+}
+
+func (response PatchEventsV1TeamsByIdTeamId200JSONResponse) VisitPatchEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PatchEventsV1TeamsByIdTeamId400JSONResponse Error
+
+func (response PatchEventsV1TeamsByIdTeamId400JSONResponse) VisitPatchEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PatchEventsV1TeamsByIdTeamId404JSONResponse Error
+
+func (response PatchEventsV1TeamsByIdTeamId404JSONResponse) VisitPatchEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PatchEventsV1TeamsByIdTeamId409JSONResponse Error
+
+func (response PatchEventsV1TeamsByIdTeamId409JSONResponse) VisitPatchEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PatchEventsV1TeamsByIdTeamId500JSONResponse Error
+
+func (response PatchEventsV1TeamsByIdTeamId500JSONResponse) VisitPatchEventsV1TeamsByIdTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdGamesRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+}
+
+type GetEventsV1EventIdGamesResponseObject interface {
+	VisitGetEventsV1EventIdGamesResponse(w http.ResponseWriter) error
+}
+
+type GetEventsV1EventIdGames200JSONResponse struct {
+	Games []Game `json:"games"`
+}
+
+func (response GetEventsV1EventIdGames200JSONResponse) VisitGetEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdGames400JSONResponse Error
+
+func (response GetEventsV1EventIdGames400JSONResponse) VisitGetEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdGames404JSONResponse Error
+
+func (response GetEventsV1EventIdGames404JSONResponse) VisitGetEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdGames500JSONResponse Error
+
+func (response GetEventsV1EventIdGames500JSONResponse) VisitGetEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGamesRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+	Body    *PostEventsV1EventIdGamesJSONRequestBody
+}
+
+type PostEventsV1EventIdGamesResponseObject interface {
+	VisitPostEventsV1EventIdGamesResponse(w http.ResponseWriter) error
+}
+
+type PostEventsV1EventIdGames200JSONResponse struct {
+	Game Game `json:"game"`
+}
+
+func (response PostEventsV1EventIdGames200JSONResponse) VisitPostEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGames400JSONResponse Error
+
+func (response PostEventsV1EventIdGames400JSONResponse) VisitPostEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGames404JSONResponse Error
+
+func (response PostEventsV1EventIdGames404JSONResponse) VisitPostEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGames409JSONResponse Error
+
+func (response PostEventsV1EventIdGames409JSONResponse) VisitPostEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGames500JSONResponse Error
+
+func (response PostEventsV1EventIdGames500JSONResponse) VisitPostEventsV1EventIdGamesResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGamesGenerateRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+	Body    *PostEventsV1EventIdGamesGenerateJSONRequestBody
+}
+
+type PostEventsV1EventIdGamesGenerateResponseObject interface {
+	VisitPostEventsV1EventIdGamesGenerateResponse(w http.ResponseWriter) error
+}
+
+type PostEventsV1EventIdGamesGenerate200JSONResponse struct {
+	Games []Game `json:"games"`
+}
+
+func (response PostEventsV1EventIdGamesGenerate200JSONResponse) VisitPostEventsV1EventIdGamesGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGamesGenerate400JSONResponse Error
+
+func (response PostEventsV1EventIdGamesGenerate400JSONResponse) VisitPostEventsV1EventIdGamesGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGamesGenerate404JSONResponse Error
+
+func (response PostEventsV1EventIdGamesGenerate404JSONResponse) VisitPostEventsV1EventIdGamesGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGamesGenerate409JSONResponse Error
+
+func (response PostEventsV1EventIdGamesGenerate409JSONResponse) VisitPostEventsV1EventIdGamesGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdGamesGenerate500JSONResponse Error
+
+func (response PostEventsV1EventIdGamesGenerate500JSONResponse) VisitPostEventsV1EventIdGamesGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteEventsV1EventIdGamesGameNoRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+	GameNo  int                `json:"gameNo"`
+}
+
+type DeleteEventsV1EventIdGamesGameNoResponseObject interface {
+	VisitDeleteEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error
+}
+
+type DeleteEventsV1EventIdGamesGameNo204Response struct {
+}
+
+func (response DeleteEventsV1EventIdGamesGameNo204Response) VisitDeleteEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteEventsV1EventIdGamesGameNo400JSONResponse Error
+
+func (response DeleteEventsV1EventIdGamesGameNo400JSONResponse) VisitDeleteEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteEventsV1EventIdGamesGameNo404JSONResponse Error
+
+func (response DeleteEventsV1EventIdGamesGameNo404JSONResponse) VisitDeleteEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteEventsV1EventIdGamesGameNo409JSONResponse Error
+
+func (response DeleteEventsV1EventIdGamesGameNo409JSONResponse) VisitDeleteEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteEventsV1EventIdGamesGameNo500JSONResponse Error
+
+func (response DeleteEventsV1EventIdGamesGameNo500JSONResponse) VisitDeleteEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNoRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+	GameNo  int                `json:"gameNo"`
+	Body    *PutEventsV1EventIdGamesGameNoJSONRequestBody
+}
+
+type PutEventsV1EventIdGamesGameNoResponseObject interface {
+	VisitPutEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error
+}
+
+type PutEventsV1EventIdGamesGameNo200JSONResponse struct {
+	Game Game `json:"game"`
+}
+
+func (response PutEventsV1EventIdGamesGameNo200JSONResponse) VisitPutEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNo400JSONResponse Error
+
+func (response PutEventsV1EventIdGamesGameNo400JSONResponse) VisitPutEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNo404JSONResponse Error
+
+func (response PutEventsV1EventIdGamesGameNo404JSONResponse) VisitPutEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNo409JSONResponse Error
+
+func (response PutEventsV1EventIdGamesGameNo409JSONResponse) VisitPutEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNo500JSONResponse Error
+
+func (response PutEventsV1EventIdGamesGameNo500JSONResponse) VisitPutEventsV1EventIdGamesGameNoResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNoResultRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+	GameNo  int                `json:"gameNo"`
+	Body    *PutEventsV1EventIdGamesGameNoResultJSONRequestBody
+}
+
+type PutEventsV1EventIdGamesGameNoResultResponseObject interface {
+	VisitPutEventsV1EventIdGamesGameNoResultResponse(w http.ResponseWriter) error
+}
+
+type PutEventsV1EventIdGamesGameNoResult200JSONResponse struct {
+	Game Game `json:"game"`
+}
+
+func (response PutEventsV1EventIdGamesGameNoResult200JSONResponse) VisitPutEventsV1EventIdGamesGameNoResultResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNoResult400JSONResponse Error
+
+func (response PutEventsV1EventIdGamesGameNoResult400JSONResponse) VisitPutEventsV1EventIdGamesGameNoResultResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNoResult404JSONResponse Error
+
+func (response PutEventsV1EventIdGamesGameNoResult404JSONResponse) VisitPutEventsV1EventIdGamesGameNoResultResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNoResult409JSONResponse Error
+
+func (response PutEventsV1EventIdGamesGameNoResult409JSONResponse) VisitPutEventsV1EventIdGamesGameNoResultResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PutEventsV1EventIdGamesGameNoResult500JSONResponse Error
+
+func (response PutEventsV1EventIdGamesGameNoResult500JSONResponse) VisitPutEventsV1EventIdGamesGameNoResultResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type PostEventsV1EventIdRegisterRequestObject struct {
 	EventId openapi_types.UUID `json:"eventId"`
 	Params  PostEventsV1EventIdRegisterParams
@@ -1408,6 +2714,198 @@ func (response PostEventsV1EventIdRegistrations500JSONResponse) VisitPostEventsV
 	return json.NewEncoder(w).Encode(response)
 }
 
+type GetEventsV1EventIdStandingsRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+}
+
+type GetEventsV1EventIdStandingsResponseObject interface {
+	VisitGetEventsV1EventIdStandingsResponse(w http.ResponseWriter) error
+}
+
+type GetEventsV1EventIdStandings200JSONResponse struct {
+	Standings []Standing `json:"standings"`
+}
+
+func (response GetEventsV1EventIdStandings200JSONResponse) VisitGetEventsV1EventIdStandingsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdStandings400JSONResponse Error
+
+func (response GetEventsV1EventIdStandings400JSONResponse) VisitGetEventsV1EventIdStandingsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdStandings404JSONResponse Error
+
+func (response GetEventsV1EventIdStandings404JSONResponse) VisitGetEventsV1EventIdStandingsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdStandings500JSONResponse Error
+
+func (response GetEventsV1EventIdStandings500JSONResponse) VisitGetEventsV1EventIdStandingsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdTeamsRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+}
+
+type GetEventsV1EventIdTeamsResponseObject interface {
+	VisitGetEventsV1EventIdTeamsResponse(w http.ResponseWriter) error
+}
+
+type GetEventsV1EventIdTeams200JSONResponse struct {
+	Teams []EventTeam `json:"teams"`
+}
+
+func (response GetEventsV1EventIdTeams200JSONResponse) VisitGetEventsV1EventIdTeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdTeams404JSONResponse Error
+
+func (response GetEventsV1EventIdTeams404JSONResponse) VisitGetEventsV1EventIdTeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdTeams500JSONResponse Error
+
+func (response GetEventsV1EventIdTeams500JSONResponse) VisitGetEventsV1EventIdTeamsResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteEventsV1EventIdTeamsTeamIdRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+	TeamId  openapi_types.UUID `json:"teamId"`
+}
+
+type DeleteEventsV1EventIdTeamsTeamIdResponseObject interface {
+	VisitDeleteEventsV1EventIdTeamsTeamIdResponse(w http.ResponseWriter) error
+}
+
+type DeleteEventsV1EventIdTeamsTeamId204Response struct {
+}
+
+func (response DeleteEventsV1EventIdTeamsTeamId204Response) VisitDeleteEventsV1EventIdTeamsTeamIdResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteEventsV1EventIdTeamsTeamId400JSONResponse Error
+
+func (response DeleteEventsV1EventIdTeamsTeamId400JSONResponse) VisitDeleteEventsV1EventIdTeamsTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteEventsV1EventIdTeamsTeamId404JSONResponse Error
+
+func (response DeleteEventsV1EventIdTeamsTeamId404JSONResponse) VisitDeleteEventsV1EventIdTeamsTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteEventsV1EventIdTeamsTeamId409JSONResponse Error
+
+func (response DeleteEventsV1EventIdTeamsTeamId409JSONResponse) VisitDeleteEventsV1EventIdTeamsTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type DeleteEventsV1EventIdTeamsTeamId500JSONResponse Error
+
+func (response DeleteEventsV1EventIdTeamsTeamId500JSONResponse) VisitDeleteEventsV1EventIdTeamsTeamIdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdTeamsTeamIdSeedRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+	TeamId  openapi_types.UUID `json:"teamId"`
+}
+
+type PostEventsV1EventIdTeamsTeamIdSeedResponseObject interface {
+	VisitPostEventsV1EventIdTeamsTeamIdSeedResponse(w http.ResponseWriter) error
+}
+
+type PostEventsV1EventIdTeamsTeamIdSeed200JSONResponse struct {
+	Participation Participation `json:"participation"`
+}
+
+func (response PostEventsV1EventIdTeamsTeamIdSeed200JSONResponse) VisitPostEventsV1EventIdTeamsTeamIdSeedResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdTeamsTeamIdSeed400JSONResponse Error
+
+func (response PostEventsV1EventIdTeamsTeamIdSeed400JSONResponse) VisitPostEventsV1EventIdTeamsTeamIdSeedResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdTeamsTeamIdSeed404JSONResponse Error
+
+func (response PostEventsV1EventIdTeamsTeamIdSeed404JSONResponse) VisitPostEventsV1EventIdTeamsTeamIdSeedResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse Error
+
+func (response PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse) VisitPostEventsV1EventIdTeamsTeamIdSeedResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdTeamsTeamIdSeed500JSONResponse Error
+
+func (response PostEventsV1EventIdTeamsTeamIdSeed500JSONResponse) VisitPostEventsV1EventIdTeamsTeamIdSeedResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type GetEventsV1IdRequestObject struct {
 	Id openapi_types.UUID `json:"id"`
 }
@@ -1492,6 +2990,15 @@ func (response PatchEventsV1Id404JSONResponse) VisitPatchEventsV1IdResponse(w ht
 	return json.NewEncoder(w).Encode(response)
 }
 
+type PatchEventsV1Id409JSONResponse Error
+
+func (response PatchEventsV1Id409JSONResponse) VisitPatchEventsV1IdResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type PatchEventsV1Id500JSONResponse Error
 
 func (response PatchEventsV1Id500JSONResponse) VisitPatchEventsV1IdResponse(w http.ResponseWriter) error {
@@ -1521,6 +3028,36 @@ type StrictServerInterface interface {
 	// Test MailerLite integration
 	// (POST /events/v1/admin/test-mailerlite)
 	PostEventsV1AdminTestMailerlite(ctx context.Context, request PostEventsV1AdminTestMailerliteRequestObject) (PostEventsV1AdminTestMailerliteResponseObject, error)
+	// List teams
+	// (GET /events/v1/teams)
+	GetEventsV1Teams(ctx context.Context, request GetEventsV1TeamsRequestObject) (GetEventsV1TeamsResponseObject, error)
+	// Create a new team
+	// (POST /events/v1/teams)
+	PostEventsV1Teams(ctx context.Context, request PostEventsV1TeamsRequestObject) (PostEventsV1TeamsResponseObject, error)
+	// Get a team
+	// (GET /events/v1/teams/by-id/{teamId})
+	GetEventsV1TeamsByIdTeamId(ctx context.Context, request GetEventsV1TeamsByIdTeamIdRequestObject) (GetEventsV1TeamsByIdTeamIdResponseObject, error)
+	// Update a team
+	// (PATCH /events/v1/teams/by-id/{teamId})
+	PatchEventsV1TeamsByIdTeamId(ctx context.Context, request PatchEventsV1TeamsByIdTeamIdRequestObject) (PatchEventsV1TeamsByIdTeamIdResponseObject, error)
+	// Get an event schedule
+	// (GET /events/v1/{eventId}/games)
+	GetEventsV1EventIdGames(ctx context.Context, request GetEventsV1EventIdGamesRequestObject) (GetEventsV1EventIdGamesResponseObject, error)
+	// Create a game by hand
+	// (POST /events/v1/{eventId}/games)
+	PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1EventIdGamesRequestObject) (PostEventsV1EventIdGamesResponseObject, error)
+	// Generate a schedule from CONFIRMED teams
+	// (POST /events/v1/{eventId}/games/generate)
+	PostEventsV1EventIdGamesGenerate(ctx context.Context, request PostEventsV1EventIdGamesGenerateRequestObject) (PostEventsV1EventIdGamesGenerateResponseObject, error)
+	// Delete a SCHEDULED game
+	// (DELETE /events/v1/{eventId}/games/{gameNo})
+	DeleteEventsV1EventIdGamesGameNo(ctx context.Context, request DeleteEventsV1EventIdGamesGameNoRequestObject) (DeleteEventsV1EventIdGamesGameNoResponseObject, error)
+	// Edit a SCHEDULED game's schedule fields
+	// (PUT /events/v1/{eventId}/games/{gameNo})
+	PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEventsV1EventIdGamesGameNoRequestObject) (PutEventsV1EventIdGamesGameNoResponseObject, error)
+	// Enter a game result
+	// (PUT /events/v1/{eventId}/games/{gameNo}/result)
+	PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request PutEventsV1EventIdGamesGameNoResultRequestObject) (PutEventsV1EventIdGamesGameNoResultResponseObject, error)
 	// Sign up for an event
 	// (POST /events/v1/{eventId}/register)
 	PostEventsV1EventIdRegister(ctx context.Context, request PostEventsV1EventIdRegisterRequestObject) (PostEventsV1EventIdRegisterResponseObject, error)
@@ -1530,6 +3067,18 @@ type StrictServerInterface interface {
 	// Sign up for an event
 	// (POST /events/v1/{eventId}/registrations)
 	PostEventsV1EventIdRegistrations(ctx context.Context, request PostEventsV1EventIdRegistrationsRequestObject) (PostEventsV1EventIdRegistrationsResponseObject, error)
+	// Get derived standings
+	// (GET /events/v1/{eventId}/standings)
+	GetEventsV1EventIdStandings(ctx context.Context, request GetEventsV1EventIdStandingsRequestObject) (GetEventsV1EventIdStandingsResponseObject, error)
+	// List teams participating in an event
+	// (GET /events/v1/{eventId}/teams)
+	GetEventsV1EventIdTeams(ctx context.Context, request GetEventsV1EventIdTeamsRequestObject) (GetEventsV1EventIdTeamsResponseObject, error)
+	// Remove a team from an event
+	// (DELETE /events/v1/{eventId}/teams/{teamId})
+	DeleteEventsV1EventIdTeamsTeamId(ctx context.Context, request DeleteEventsV1EventIdTeamsTeamIdRequestObject) (DeleteEventsV1EventIdTeamsTeamIdResponseObject, error)
+	// Seed a CONFIRMED participation (MVP admin bypass)
+	// (POST /events/v1/{eventId}/teams/{teamId}/seed)
+	PostEventsV1EventIdTeamsTeamIdSeed(ctx context.Context, request PostEventsV1EventIdTeamsTeamIdSeedRequestObject) (PostEventsV1EventIdTeamsTeamIdSeedResponseObject, error)
 	// Get an event
 	// (GET /events/v1/{id})
 	GetEventsV1Id(ctx context.Context, request GetEventsV1IdRequestObject) (GetEventsV1IdResponseObject, error)
@@ -1740,6 +3289,309 @@ func (sh *strictHandler) PostEventsV1AdminTestMailerlite(w http.ResponseWriter, 
 	}
 }
 
+// GetEventsV1Teams operation middleware
+func (sh *strictHandler) GetEventsV1Teams(w http.ResponseWriter, r *http.Request, params GetEventsV1TeamsParams) {
+	var request GetEventsV1TeamsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEventsV1Teams(ctx, request.(GetEventsV1TeamsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEventsV1Teams")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEventsV1TeamsResponseObject); ok {
+		if err := validResponse.VisitGetEventsV1TeamsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostEventsV1Teams operation middleware
+func (sh *strictHandler) PostEventsV1Teams(w http.ResponseWriter, r *http.Request) {
+	var request PostEventsV1TeamsRequestObject
+
+	var body PostEventsV1TeamsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostEventsV1Teams(ctx, request.(PostEventsV1TeamsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostEventsV1Teams")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostEventsV1TeamsResponseObject); ok {
+		if err := validResponse.VisitPostEventsV1TeamsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetEventsV1TeamsByIdTeamId operation middleware
+func (sh *strictHandler) GetEventsV1TeamsByIdTeamId(w http.ResponseWriter, r *http.Request, teamId openapi_types.UUID) {
+	var request GetEventsV1TeamsByIdTeamIdRequestObject
+
+	request.TeamId = teamId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEventsV1TeamsByIdTeamId(ctx, request.(GetEventsV1TeamsByIdTeamIdRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEventsV1TeamsByIdTeamId")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEventsV1TeamsByIdTeamIdResponseObject); ok {
+		if err := validResponse.VisitGetEventsV1TeamsByIdTeamIdResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PatchEventsV1TeamsByIdTeamId operation middleware
+func (sh *strictHandler) PatchEventsV1TeamsByIdTeamId(w http.ResponseWriter, r *http.Request, teamId openapi_types.UUID) {
+	var request PatchEventsV1TeamsByIdTeamIdRequestObject
+
+	request.TeamId = teamId
+
+	var body PatchEventsV1TeamsByIdTeamIdJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PatchEventsV1TeamsByIdTeamId(ctx, request.(PatchEventsV1TeamsByIdTeamIdRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PatchEventsV1TeamsByIdTeamId")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PatchEventsV1TeamsByIdTeamIdResponseObject); ok {
+		if err := validResponse.VisitPatchEventsV1TeamsByIdTeamIdResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetEventsV1EventIdGames operation middleware
+func (sh *strictHandler) GetEventsV1EventIdGames(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID) {
+	var request GetEventsV1EventIdGamesRequestObject
+
+	request.EventId = eventId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEventsV1EventIdGames(ctx, request.(GetEventsV1EventIdGamesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEventsV1EventIdGames")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEventsV1EventIdGamesResponseObject); ok {
+		if err := validResponse.VisitGetEventsV1EventIdGamesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostEventsV1EventIdGames operation middleware
+func (sh *strictHandler) PostEventsV1EventIdGames(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID) {
+	var request PostEventsV1EventIdGamesRequestObject
+
+	request.EventId = eventId
+
+	var body PostEventsV1EventIdGamesJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostEventsV1EventIdGames(ctx, request.(PostEventsV1EventIdGamesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostEventsV1EventIdGames")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostEventsV1EventIdGamesResponseObject); ok {
+		if err := validResponse.VisitPostEventsV1EventIdGamesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostEventsV1EventIdGamesGenerate operation middleware
+func (sh *strictHandler) PostEventsV1EventIdGamesGenerate(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID) {
+	var request PostEventsV1EventIdGamesGenerateRequestObject
+
+	request.EventId = eventId
+
+	var body PostEventsV1EventIdGamesGenerateJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostEventsV1EventIdGamesGenerate(ctx, request.(PostEventsV1EventIdGamesGenerateRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostEventsV1EventIdGamesGenerate")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostEventsV1EventIdGamesGenerateResponseObject); ok {
+		if err := validResponse.VisitPostEventsV1EventIdGamesGenerateResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteEventsV1EventIdGamesGameNo operation middleware
+func (sh *strictHandler) DeleteEventsV1EventIdGamesGameNo(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, gameNo int) {
+	var request DeleteEventsV1EventIdGamesGameNoRequestObject
+
+	request.EventId = eventId
+	request.GameNo = gameNo
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteEventsV1EventIdGamesGameNo(ctx, request.(DeleteEventsV1EventIdGamesGameNoRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteEventsV1EventIdGamesGameNo")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteEventsV1EventIdGamesGameNoResponseObject); ok {
+		if err := validResponse.VisitDeleteEventsV1EventIdGamesGameNoResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutEventsV1EventIdGamesGameNo operation middleware
+func (sh *strictHandler) PutEventsV1EventIdGamesGameNo(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, gameNo int) {
+	var request PutEventsV1EventIdGamesGameNoRequestObject
+
+	request.EventId = eventId
+	request.GameNo = gameNo
+
+	var body PutEventsV1EventIdGamesGameNoJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutEventsV1EventIdGamesGameNo(ctx, request.(PutEventsV1EventIdGamesGameNoRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutEventsV1EventIdGamesGameNo")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutEventsV1EventIdGamesGameNoResponseObject); ok {
+		if err := validResponse.VisitPutEventsV1EventIdGamesGameNoResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutEventsV1EventIdGamesGameNoResult operation middleware
+func (sh *strictHandler) PutEventsV1EventIdGamesGameNoResult(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, gameNo int) {
+	var request PutEventsV1EventIdGamesGameNoResultRequestObject
+
+	request.EventId = eventId
+	request.GameNo = gameNo
+
+	var body PutEventsV1EventIdGamesGameNoResultJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutEventsV1EventIdGamesGameNoResult(ctx, request.(PutEventsV1EventIdGamesGameNoResultRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutEventsV1EventIdGamesGameNoResult")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutEventsV1EventIdGamesGameNoResultResponseObject); ok {
+		if err := validResponse.VisitPutEventsV1EventIdGamesGameNoResultResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // PostEventsV1EventIdRegister operation middleware
 func (sh *strictHandler) PostEventsV1EventIdRegister(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, params PostEventsV1EventIdRegisterParams) {
 	var request PostEventsV1EventIdRegisterRequestObject
@@ -1835,6 +3687,112 @@ func (sh *strictHandler) PostEventsV1EventIdRegistrations(w http.ResponseWriter,
 	}
 }
 
+// GetEventsV1EventIdStandings operation middleware
+func (sh *strictHandler) GetEventsV1EventIdStandings(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID) {
+	var request GetEventsV1EventIdStandingsRequestObject
+
+	request.EventId = eventId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEventsV1EventIdStandings(ctx, request.(GetEventsV1EventIdStandingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEventsV1EventIdStandings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEventsV1EventIdStandingsResponseObject); ok {
+		if err := validResponse.VisitGetEventsV1EventIdStandingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetEventsV1EventIdTeams operation middleware
+func (sh *strictHandler) GetEventsV1EventIdTeams(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID) {
+	var request GetEventsV1EventIdTeamsRequestObject
+
+	request.EventId = eventId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEventsV1EventIdTeams(ctx, request.(GetEventsV1EventIdTeamsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEventsV1EventIdTeams")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEventsV1EventIdTeamsResponseObject); ok {
+		if err := validResponse.VisitGetEventsV1EventIdTeamsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteEventsV1EventIdTeamsTeamId operation middleware
+func (sh *strictHandler) DeleteEventsV1EventIdTeamsTeamId(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, teamId openapi_types.UUID) {
+	var request DeleteEventsV1EventIdTeamsTeamIdRequestObject
+
+	request.EventId = eventId
+	request.TeamId = teamId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteEventsV1EventIdTeamsTeamId(ctx, request.(DeleteEventsV1EventIdTeamsTeamIdRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteEventsV1EventIdTeamsTeamId")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteEventsV1EventIdTeamsTeamIdResponseObject); ok {
+		if err := validResponse.VisitDeleteEventsV1EventIdTeamsTeamIdResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostEventsV1EventIdTeamsTeamIdSeed operation middleware
+func (sh *strictHandler) PostEventsV1EventIdTeamsTeamIdSeed(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, teamId openapi_types.UUID) {
+	var request PostEventsV1EventIdTeamsTeamIdSeedRequestObject
+
+	request.EventId = eventId
+	request.TeamId = teamId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostEventsV1EventIdTeamsTeamIdSeed(ctx, request.(PostEventsV1EventIdTeamsTeamIdSeedRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostEventsV1EventIdTeamsTeamIdSeed")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostEventsV1EventIdTeamsTeamIdSeedResponseObject); ok {
+		if err := validResponse.VisitPostEventsV1EventIdTeamsTeamIdSeedResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetEventsV1Id operation middleware
 func (sh *strictHandler) GetEventsV1Id(w http.ResponseWriter, r *http.Request, id openapi_types.UUID) {
 	var request GetEventsV1IdRequestObject
@@ -1897,74 +3855,138 @@ func (sh *strictHandler) PatchEventsV1Id(w http.ResponseWriter, r *http.Request,
 // Base64 encoded, gzipped, json marshaled Swagger object
 var swaggerSpec = []string{
 
-	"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",
-	"u21/6iuU2vT3O51OG39N4H8DAMa7qr09WQAA",
+	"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",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file
