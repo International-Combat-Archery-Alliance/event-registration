@@ -23,35 +23,38 @@ var _ games.Repository = &DB{}
 // attributes (RFC-0001/0002 GSI rule). The struct shape makes poisoning the
 // GSI1 events-list query impossible.
 type gameDynamo struct {
-	PK                string
-	SK                string
-	ID                string
-	EventID           string
-	GameNo            int
-	Phase             string
-	Round             int
-	Seq               int
-	Status            string
-	SideATeamID       *string
-	SideAIsBye        bool
-	SideASource       *string `dynamodbav:",omitempty"`
-	SideBTeamID       *string
-	SideBIsBye        bool
-	SideBSource       *string `dynamodbav:",omitempty"`
-	ScoreA            *int
-	ScoreB            *int
-	ForfeitSide       *string
-	NextGameID        *string
-	NextGameSlot      *string
-	LoserNextGameID   *string
-	LoserNextGameSlot *string
-	PrevAID           *string
-	PrevBID           *string
-	PrevAOutcome      *string `dynamodbav:",omitempty"`
-	PrevBOutcome      *string `dynamodbav:",omitempty"`
-	Notes             *string
-	StartTime         *time.Time
-	Version           int
+	PK                    string
+	SK                    string
+	ID                    string
+	EventID               string
+	GameNo                int
+	Phase                 string
+	Round                 int
+	Seq                   int
+	Status                string
+	SideATeamID           *string
+	SideAIsBye            bool
+	SideASource           *string `dynamodbav:",omitempty"`
+	SideBTeamID           *string
+	SideBIsBye            bool
+	SideBSource           *string `dynamodbav:",omitempty"`
+	ScoreA                *int
+	ScoreB                *int
+	ForfeitSide           *string
+	NextGameID            *string
+	NextGameSlot          *string
+	LoserNextGameID       *string
+	LoserNextGameSlot     *string
+	PrevAID               *string
+	PrevBID               *string
+	PrevAOutcome          *string `dynamodbav:",omitempty"`
+	PrevBOutcome          *string `dynamodbav:",omitempty"`
+	Notes                 *string
+	MatchTargetScore      *int    `dynamodbav:",omitempty"`
+	MatchTimeLimitSeconds *int    `dynamodbav:",omitempty"`
+	MatchFormatNotes      *string `dynamodbav:",omitempty"`
+	StartTime             *time.Time
+	Version               int
 }
 
 const gameEntityName = "GAME"
@@ -66,35 +69,70 @@ func gameSK(phase games.GamePhase, round, seq int) string {
 
 func newGameDynamo(game games.Game) gameDynamo {
 	return gameDynamo{
-		PK:                gamePK(game.EventID),
-		SK:                gameSK(game.Phase, game.Round, game.Seq),
-		ID:                game.ID.String(),
-		EventID:           game.EventID.String(),
-		GameNo:            game.GameNo,
-		Phase:             string(game.Phase),
-		Round:             game.Round,
-		Seq:               game.Seq,
-		Status:            string(game.Status),
-		SideATeamID:       uuidPtrToStringPtr(game.SideA.TeamID),
-		SideAIsBye:        game.SideA.IsBye,
-		SideASource:       uuidPtrToStringPtr(game.SideA.AdvancedFrom),
-		SideBTeamID:       uuidPtrToStringPtr(game.SideB.TeamID),
-		SideBIsBye:        game.SideB.IsBye,
-		SideBSource:       uuidPtrToStringPtr(game.SideB.AdvancedFrom),
-		ScoreA:            game.ScoreA,
-		ScoreB:            game.ScoreB,
-		ForfeitSide:       slotPtrToStringPtr(game.ForfeitSide),
-		NextGameID:        uuidPtrToStringPtr(game.NextGameID),
-		NextGameSlot:      slotPtrToStringPtr(game.NextGameSlot),
-		LoserNextGameID:   uuidPtrToStringPtr(game.LoserNextGameID),
-		LoserNextGameSlot: slotPtrToStringPtr(game.LoserNextGameSlot),
-		PrevAID:           uuidPtrToStringPtr(game.PrevAID),
-		PrevBID:           uuidPtrToStringPtr(game.PrevBID),
-		PrevAOutcome:      outcomePtrToStringPtr(game.PrevAOutcome),
-		PrevBOutcome:      outcomePtrToStringPtr(game.PrevBOutcome),
-		Notes:             game.Notes,
-		StartTime:         game.StartTime,
-		Version:           game.Version,
+		PK:                    gamePK(game.EventID),
+		SK:                    gameSK(game.Phase, game.Round, game.Seq),
+		ID:                    game.ID.String(),
+		EventID:               game.EventID.String(),
+		GameNo:                game.GameNo,
+		Phase:                 string(game.Phase),
+		Round:                 game.Round,
+		Seq:                   game.Seq,
+		Status:                string(game.Status),
+		SideATeamID:           uuidPtrToStringPtr(game.SideA.TeamID),
+		SideAIsBye:            game.SideA.IsBye,
+		SideASource:           uuidPtrToStringPtr(game.SideA.AdvancedFrom),
+		SideBTeamID:           uuidPtrToStringPtr(game.SideB.TeamID),
+		SideBIsBye:            game.SideB.IsBye,
+		SideBSource:           uuidPtrToStringPtr(game.SideB.AdvancedFrom),
+		ScoreA:                game.ScoreA,
+		ScoreB:                game.ScoreB,
+		ForfeitSide:           slotPtrToStringPtr(game.ForfeitSide),
+		NextGameID:            uuidPtrToStringPtr(game.NextGameID),
+		NextGameSlot:          slotPtrToStringPtr(game.NextGameSlot),
+		LoserNextGameID:       uuidPtrToStringPtr(game.LoserNextGameID),
+		LoserNextGameSlot:     slotPtrToStringPtr(game.LoserNextGameSlot),
+		PrevAID:               uuidPtrToStringPtr(game.PrevAID),
+		PrevBID:               uuidPtrToStringPtr(game.PrevBID),
+		PrevAOutcome:          outcomePtrToStringPtr(game.PrevAOutcome),
+		PrevBOutcome:          outcomePtrToStringPtr(game.PrevBOutcome),
+		Notes:                 game.Notes,
+		MatchTargetScore:      matchFormatTargetScore(game.MatchFormat),
+		MatchTimeLimitSeconds: matchFormatTimeLimit(game.MatchFormat),
+		MatchFormatNotes:      matchFormatNotes(game.MatchFormat),
+		StartTime:             game.StartTime,
+		Version:               game.Version,
+	}
+}
+
+func matchFormatTargetScore(format *games.MatchFormat) *int {
+	if format == nil {
+		return nil
+	}
+	return format.TargetScore
+}
+
+func matchFormatTimeLimit(format *games.MatchFormat) *int {
+	if format == nil {
+		return nil
+	}
+	return format.TimeLimitSeconds
+}
+
+func matchFormatNotes(format *games.MatchFormat) *string {
+	if format == nil {
+		return nil
+	}
+	return format.Notes
+}
+
+func matchFormatFromDynamo(targetScore, timeLimitSeconds *int, notes *string) *games.MatchFormat {
+	if targetScore == nil && timeLimitSeconds == nil && notes == nil {
+		return nil
+	}
+	return &games.MatchFormat{
+		TargetScore:      targetScore,
+		TimeLimitSeconds: timeLimitSeconds,
+		Notes:            notes,
 	}
 }
 
@@ -214,6 +252,7 @@ func gameFromGameDynamo(item gameDynamo) (games.Game, error) {
 		PrevAOutcome:      stringPtrToOutcome(item.PrevAOutcome),
 		PrevBOutcome:      stringPtrToOutcome(item.PrevBOutcome),
 		Notes:             item.Notes,
+		MatchFormat:       matchFormatFromDynamo(item.MatchTargetScore, item.MatchTimeLimitSeconds, item.MatchFormatNotes),
 		StartTime:         item.StartTime,
 		Version:           item.Version,
 	}, nil

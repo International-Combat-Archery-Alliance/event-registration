@@ -125,6 +125,38 @@ func (s Side) Real() bool {
 	return !s.IsBye && s.TeamID != nil
 }
 
+// MatchFormat carries optional, display-oriented match rules for a single
+// game. The structured fields cover the common case (a score target and a
+// clock cap); Notes is the escape hatch for tournament-specific rules such as
+// how a time-limit tie is resolved. The server stores and returns this
+// metadata but does not enforce it yet.
+type MatchFormat struct {
+	TargetScore      *int
+	TimeLimitSeconds *int
+	Notes            *string
+}
+
+const matchFormatNotesMaxLength = 500
+
+// Validate checks the optional match-format fields.
+func (m MatchFormat) Validate() error {
+	if m.TargetScore != nil && *m.TargetScore < 1 {
+		return NewInvalidGameResultError("match format target score must be at least 1", nil)
+	}
+	if m.TimeLimitSeconds != nil && *m.TimeLimitSeconds < 1 {
+		return NewInvalidGameResultError("match format time limit must be at least 1 second", nil)
+	}
+	if m.Notes != nil && len(*m.Notes) > matchFormatNotesMaxLength {
+		return NewInvalidGameResultError(fmt.Sprintf("match format notes must be at most %d characters", matchFormatNotesMaxLength), nil)
+	}
+	return nil
+}
+
+// Empty reports whether the format carries no information.
+func (m MatchFormat) Empty() bool {
+	return m.TargetScore == nil && m.TimeLimitSeconds == nil && m.Notes == nil
+}
+
 // Game is a single scheduled contest within an event (RFC-0002 §3).
 // GameNo is the per-event, admin-facing identifier: minted from the event's
 // LastGameNo high-water mark at creation and never renumbered or recycled.
@@ -151,6 +183,7 @@ type Game struct {
 	PrevAOutcome      GameFeedOutcome
 	PrevBOutcome      GameFeedOutcome
 	Notes             *string
+	MatchFormat       *MatchFormat
 	StartTime         *time.Time
 	Version           int
 }
@@ -303,6 +336,11 @@ func (g Game) Validate() error {
 	}
 	if g.ForfeitSide != nil && !g.ForfeitSide.Valid() {
 		return NewInvalidGameResultError(fmt.Sprintf("invalid forfeit side %q", string(*g.ForfeitSide)), nil)
+	}
+	if g.MatchFormat != nil {
+		if err := g.MatchFormat.Validate(); err != nil {
+			return err
+		}
 	}
 	for _, score := range []*int{g.ScoreA, g.ScoreB} {
 		if score != nil && *score < 0 {

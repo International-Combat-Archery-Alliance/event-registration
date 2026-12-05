@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
@@ -271,6 +272,22 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 	schedule, err := a.buildSchedule(ctx, event.ID, *request.Body, existing, confirmed, nextGameNo(event.LastGameNo, existing), order)
 	if err != nil {
 		return a.generateErrorResponse(span, logger, err), nil
+	}
+
+	// Match format is display metadata applied to the rows this request
+	// generates. Preserved result rows keep the format they were recorded
+	// with.
+	format := matchFormatFromApi(request.Body.MatchFormat)
+	if format != nil {
+		if err := format.Validate(); err != nil {
+			return PostEventsV1EventIdGamesGenerate400JSONResponse{
+				Code:    InvalidBody,
+				Message: domainErrorMessage(err),
+			}, nil
+		}
+	}
+	for i := range schedule.games {
+		schedule.games[i].MatchFormat = format
 	}
 
 	// Validation needs no exclusivity, so the epoch grant comes after every
@@ -764,18 +781,19 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 	}
 
 	game := games.Game{
-		ID:        uuid.New(),
-		EventID:   event.ID,
-		GameNo:    nextGameNo(event.LastGameNo, existing),
-		Phase:     games.GamePhaseQualifying,
-		Round:     request.Body.Round,
-		Seq:       request.Body.Seq,
-		Status:    games.GameStatusScheduled,
-		SideA:     sideFromInput(request.Body.SideA),
-		SideB:     sideFromInput(request.Body.SideB),
-		Notes:     request.Body.Notes,
-		StartTime: request.Body.StartTime,
-		Version:   1,
+		ID:          uuid.New(),
+		EventID:     event.ID,
+		GameNo:      nextGameNo(event.LastGameNo, existing),
+		Phase:       games.GamePhaseQualifying,
+		Round:       request.Body.Round,
+		Seq:         request.Body.Seq,
+		Status:      games.GameStatusScheduled,
+		SideA:       sideFromInput(request.Body.SideA),
+		SideB:       sideFromInput(request.Body.SideB),
+		Notes:       request.Body.Notes,
+		MatchFormat: matchFormatFromApi(request.Body.MatchFormat),
+		StartTime:   request.Body.StartTime,
+		Version:     1,
 	}
 	if err := game.Validate(); err != nil {
 		return a.createGameErrorResponse(span, logger, err), nil
@@ -1226,6 +1244,7 @@ func applyGameSchedule(stored games.Game, body GameScheduleRequest) (games.Game,
 	updated.SideB = applySideInput(stored.SideB, body.SideB)
 	updated.StartTime = body.StartTime
 	updated.Notes = body.Notes
+	updated.MatchFormat = matchFormatFromApi(body.MatchFormat)
 	updated.Version = stored.Version + 1
 
 	if err := updated.Validate(); err != nil {
@@ -1393,8 +1412,48 @@ func gameToApiGame(g games.Game, names map[string]string) (Game, error) {
 		PrevAOutcome:      feedOutcomeToApi(g.PrevAOutcome),
 		PrevBOutcome:      feedOutcomeToApi(g.PrevBOutcome),
 		Notes:             g.Notes,
+		MatchFormat:       matchFormatToApi(g.MatchFormat),
 		StartTime:         g.StartTime,
 	}, nil
+}
+
+// matchFormatToApi drops an empty format so the response does not carry a
+// meaningless object.
+func matchFormatToApi(format *games.MatchFormat) *MatchFormat {
+	if format == nil || format.Empty() {
+		return nil
+	}
+	return &MatchFormat{
+		TargetScore:      format.TargetScore,
+		TimeLimitSeconds: format.TimeLimitSeconds,
+		Notes:            format.Notes,
+	}
+}
+
+// matchFormatFromApi normalizes blank notes away and returns nil for an empty
+// object. Validation happens through Game.Validate (or an explicit early check
+// on generation) so the error shape stays consistent with the rest of the API.
+func matchFormatFromApi(format *MatchFormat) *games.MatchFormat {
+	if format == nil {
+		return nil
+	}
+	notes := format.Notes
+	if notes != nil {
+		trimmed := strings.TrimSpace(*notes)
+		if trimmed == "" {
+			notes = nil
+		} else {
+			notes = &trimmed
+		}
+	}
+	if format.TargetScore == nil && format.TimeLimitSeconds == nil && notes == nil {
+		return nil
+	}
+	return &games.MatchFormat{
+		TargetScore:      format.TargetScore,
+		TimeLimitSeconds: format.TimeLimitSeconds,
+		Notes:            notes,
+	}
 }
 
 func nextSlotToApi(slot *games.GameSlot) *GameNextGameSlot {

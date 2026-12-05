@@ -291,8 +291,10 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 			GetTeamFunc: testTeamNames(),
 		}
 		format := ROUNDROBIN
+		targetScore, timeLimitSeconds := 7, 1200
+		matchFormat := &MatchFormat{TargetScore: &targetScore, TimeLimitSeconds: &timeLimitSeconds}
 		resp, err := gamesTestAPI(mock).PostEventsV1EventIdGamesGenerate(gamesCtx(),
-			PostEventsV1EventIdGamesGenerateRequestObject{EventId: eventID, Body: &GenerateRequest{Format: format}})
+			PostEventsV1EventIdGamesGenerateRequestObject{EventId: eventID, Body: &GenerateRequest{Format: format, MatchFormat: matchFormat}})
 		require.NoError(t, err)
 		switch r := resp.(type) {
 		case PostEventsV1EventIdGamesGenerate200JSONResponse:
@@ -300,6 +302,9 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 			assert.Len(t, created, 15)
 			for i, g := range created {
 				assert.Equal(t, i+1, g.GameNo)
+				require.NotNil(t, g.MatchFormat, "generated rows carry the requested match format")
+				assert.Equal(t, targetScore, *g.MatchFormat.TargetScore)
+				assert.Equal(t, timeLimitSeconds, *g.MatchFormat.TimeLimitSeconds)
 			}
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
@@ -827,12 +832,17 @@ func TestManualCreateGame(t *testing.T) {
 		mock, created, calls := newMock(eventID, existing, []uuid.UUID{c, d})
 
 		notes := "court 2"
+		targetScore, timeLimitSeconds := 7, 1200
 		body := &CreateGameRequest{
 			Round: 2,
 			Seq:   1,
 			SideA: GameSideInput{TeamId: &c},
 			SideB: GameSideInput{TeamId: &d},
 			Notes: &notes,
+			MatchFormat: &MatchFormat{
+				TargetScore:      &targetScore,
+				TimeLimitSeconds: &timeLimitSeconds,
+			},
 		}
 		resp, err := gamesTestAPI(mock).PostEventsV1EventIdGames(gamesCtx(),
 			PostEventsV1EventIdGamesRequestObject{EventId: eventID, Body: body})
@@ -843,6 +853,8 @@ func TestManualCreateGame(t *testing.T) {
 			assert.Equal(t, 5, *r.Game.GameNo)
 			assert.Equal(t, GameStatusSCHEDULED, r.Game.Status)
 			assert.Equal(t, QUALIFYING, r.Game.Phase)
+			require.NotNil(t, r.Game.MatchFormat)
+			assert.Equal(t, targetScore, *r.Game.MatchFormat.TargetScore)
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
@@ -852,7 +864,34 @@ func TestManualCreateGame(t *testing.T) {
 		assert.Equal(t, games.GameStatusScheduled, game.Status)
 		assert.Equal(t, games.GamePhaseQualifying, game.Phase)
 		assert.Equal(t, notes, *game.Notes)
+		require.NotNil(t, game.MatchFormat)
+		assert.Equal(t, targetScore, *game.MatchFormat.TargetScore)
+		assert.Equal(t, timeLimitSeconds, *game.MatchFormat.TimeLimitSeconds)
 		assert.Equal(t, []string{"create"}, *calls, "guard and row write are one transaction")
+	})
+
+	t.Run("rejects an invalid match format", func(t *testing.T) {
+		eventID := uuid.New()
+		a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		existing := []games.Game{scheduledGame(eventID, 4, 1, 1, a, b)}
+		mock, _, _ := newMock(eventID, existing, []uuid.UUID{c, d})
+
+		badScore := 0
+		body := &CreateGameRequest{
+			Round: 2, Seq: 1,
+			SideA:       GameSideInput{TeamId: &c},
+			SideB:       GameSideInput{TeamId: &d},
+			MatchFormat: &MatchFormat{TargetScore: &badScore},
+		}
+		resp, err := gamesTestAPI(mock).PostEventsV1EventIdGames(gamesCtx(),
+			PostEventsV1EventIdGamesRequestObject{EventId: eventID, Body: body})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PostEventsV1EventIdGames400JSONResponse:
+			assert.Equal(t, InvalidBody, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
 	})
 
 	t.Run("mints above the LastGameNo high-water mark", func(t *testing.T) {

@@ -1877,6 +1877,28 @@ components:
         - ROUND_ROBIN
         - SWISS
       example: ROUND_ROBIN
+    MatchFormat:
+      type: object
+      description: Optional display-oriented match rules for a single game. The server stores and returns them but does not enforce them yet. Use notes for rules that do not fit the structured fields.
+      properties:
+        targetScore:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Points needed to win, if the match has a score target.
+          example: 7
+        timeLimitSeconds:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Maximum match duration in seconds, if the match is time-capped.
+          example: 1200
+        notes:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: Free-text clarification, such as how a time-limit tie is resolved.
+          example: Higher score wins when time expires; tie goes to sudden death.
     GameSide:
       type: object
       properties:
@@ -2026,6 +2048,10 @@ components:
           type: string
           nullable: true
           example: Court 2
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
         startTime:
           type: string
           format: date-time
@@ -2042,6 +2068,11 @@ components:
       properties:
         format:
           $ref: '#/components/schemas/GameFormat'
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
+          description: Optional match rules applied to every generated game.
         mirror:
           type: boolean
           description: Double round robin with swapped sides (ROUND_ROBIN only).
@@ -2088,6 +2119,10 @@ components:
           type: string
           nullable: true
           example: Court 2
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
         version:
           type: integer
           description: Expected game version for optimistic concurrency.
@@ -2123,6 +2158,10 @@ components:
           type: string
           nullable: true
           example: Court 2
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
     GameResultRequest:
       type: object
       required:
@@ -2165,6 +2204,11 @@ components:
           maximum: 16
           description: Number of qualified teams to seed, between 3 and 16. Defaults to every non-DNS team, but a field larger than 16 requires an explicit value. Must not exceed the available qualified field.
           example: 8
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
+          description: Optional match rules applied to every generated playoff game.
     PlayoffPlacement:
       type: object
       required:

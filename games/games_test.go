@@ -347,3 +347,38 @@ func TestGameStatusDeletable(t *testing.T) {
 		assert.False(t, s.Deletable(), string(s))
 	}
 }
+
+func TestMatchFormatValidation(t *testing.T) {
+	game := validScheduledGame()
+
+	t.Run("nil format is valid", func(t *testing.T) {
+		game.MatchFormat = nil
+		assert.NoError(t, game.Validate())
+	})
+
+	t.Run("accepts a score target and clock limit", func(t *testing.T) {
+		notes := "Higher score wins when time expires"
+		game.MatchFormat = &MatchFormat{
+			TargetScore:      intPtr(7),
+			TimeLimitSeconds: intPtr(1200),
+			Notes:            &notes,
+		}
+		assert.NoError(t, game.Validate())
+	})
+
+	t.Run("rejects a non-positive target score", func(t *testing.T) {
+		game.MatchFormat = &MatchFormat{TargetScore: intPtr(0)}
+		assert.Error(t, game.Validate())
+	})
+
+	t.Run("rejects a non-positive time limit", func(t *testing.T) {
+		game.MatchFormat = &MatchFormat{TimeLimitSeconds: intPtr(0)}
+		assert.Error(t, game.Validate())
+	})
+
+	t.Run("rejects oversized notes", func(t *testing.T) {
+		notes := string(make([]byte, matchFormatNotesMaxLength+1))
+		game.MatchFormat = &MatchFormat{Notes: &notes}
+		assert.Error(t, game.Validate())
+	})
+}

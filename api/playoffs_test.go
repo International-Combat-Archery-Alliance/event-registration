@@ -76,8 +76,10 @@ func TestPlayoffsGenerateHappyPath(t *testing.T) {
 		GetTeamFunc: testTeamNames(),
 	}
 
+	targetScore, timeLimitSeconds := 5, 900
+	matchFormat := &MatchFormat{TargetScore: &targetScore, TimeLimitSeconds: &timeLimitSeconds}
 	resp, err := gamesTestAPI(mock).PostEventsV1EventIdPlayoffsGenerate(gamesCtx(),
-		PostEventsV1EventIdPlayoffsGenerateRequestObject{EventId: eventID, Body: &PlayoffGenerateRequest{Type: SINGLEELIMINATION}})
+		PostEventsV1EventIdPlayoffsGenerateRequestObject{EventId: eventID, Body: &PlayoffGenerateRequest{Type: SINGLEELIMINATION, MatchFormat: matchFormat}})
 	require.NoError(t, err)
 	switch r := resp.(type) {
 	case PostEventsV1EventIdPlayoffsGenerate200JSONResponse:
@@ -88,6 +90,9 @@ func TestPlayoffsGenerateHappyPath(t *testing.T) {
 			if g.NextGameId != nil {
 				withWinnerEdge++
 			}
+			require.NotNil(t, g.MatchFormat)
+			assert.Equal(t, targetScore, *g.MatchFormat.TargetScore)
+			assert.Equal(t, timeLimitSeconds, *g.MatchFormat.TimeLimitSeconds)
 		}
 		assert.Equal(t, 2, withWinnerEdge, "both semifinals feed the final")
 	default:
@@ -102,6 +107,8 @@ func TestPlayoffsGenerateHappyPath(t *testing.T) {
 	for i, g := range created {
 		assert.Equal(t, i+3, g.GameNo, "numbers mint from one past the existing high-water mark")
 		assert.Equal(t, games.GamePhasePlayoff, g.Phase)
+		require.NotNil(t, g.MatchFormat)
+		assert.Equal(t, targetScore, *g.MatchFormat.TargetScore)
 	}
 }
 

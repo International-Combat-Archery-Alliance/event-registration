@@ -82,6 +82,16 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 		}
 	}
 
+	format := matchFormatFromApi(request.Body.MatchFormat)
+	if format != nil {
+		if err := format.Validate(); err != nil {
+			return PostEventsV1EventIdPlayoffsGenerate400JSONResponse{
+				Code:    InvalidBody,
+				Message: domainErrorMessage(err),
+			}, nil
+		}
+	}
+
 	// The bracket marker epoch is granted BEFORE the seed snapshot is taken.
 	// From this point on every qualifying write is structurally refused, so
 	// the strongly-consistent read below is the final standings: nothing can
@@ -171,6 +181,9 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	bracket, err := games.GenerateSingleElimination(event.ID, seeds)
 	if err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
+	}
+	for i := range bracket {
+		bracket[i].MatchFormat = format
 	}
 	// The generator is unit-tested, but validate its output before storage:
 	// a malformed graph would poison every later result and bracket read.

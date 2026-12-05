@@ -79,6 +79,8 @@ func TestCreateAndGetGame(t *testing.T) {
 		nextSlot := games.GameSlotB
 		forfeitSide := games.GameSlotA
 		notes := "semifinal"
+		targetScore, timeLimitSeconds := 7, 1200
+		formatNotes := "Higher score wins when time expires"
 		start := time.Now().UTC().Truncate(time.Second)
 		a, b := uuid.New(), uuid.New()
 
@@ -100,8 +102,13 @@ func TestCreateAndGetGame(t *testing.T) {
 			PrevAID:      &prevA,
 			PrevBID:      &prevB,
 			Notes:        &notes,
-			StartTime:    &start,
-			Version:      1,
+			MatchFormat: &games.MatchFormat{
+				TargetScore:      &targetScore,
+				TimeLimitSeconds: &timeLimitSeconds,
+				Notes:            &formatNotes,
+			},
+			StartTime: &start,
+			Version:   1,
 		}
 		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
 
@@ -124,6 +131,10 @@ func TestCreateAndGetGame(t *testing.T) {
 		assert.Equal(t, *game.PrevAID, *got.PrevAID)
 		assert.Equal(t, *game.PrevBID, *got.PrevBID)
 		assert.Equal(t, *game.Notes, *got.Notes)
+		require.NotNil(t, got.MatchFormat)
+		assert.Equal(t, *game.MatchFormat.TargetScore, *got.MatchFormat.TargetScore)
+		assert.Equal(t, *game.MatchFormat.TimeLimitSeconds, *got.MatchFormat.TimeLimitSeconds)
+		assert.Equal(t, *game.MatchFormat.Notes, *got.MatchFormat.Notes)
 		assert.True(t, game.StartTime.Equal(*got.StartTime))
 		assert.Equal(t, 1, got.Version)
 	})
