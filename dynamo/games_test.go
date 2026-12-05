@@ -319,6 +319,20 @@ func TestUpdateGameResultAdvancing(t *testing.T) {
 		assert.Equal(t, 2, event.Version, "the champion update bumps the event version")
 	})
 
+	t.Run("bumps the event version on a plain result write", func(t *testing.T) {
+		eventID, source, _, _ := advancingFixture(t)
+
+		event, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
+		before := event.Version
+
+		require.NoError(t, db.UpdateGameResultAdvancing(ctx, eventID, updatedResult(source), nil, games.ChampionChange{}))
+
+		event, err = db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
+		assert.Equal(t, before+1, event.Version, "every result write bumps the event version (upstream result-write contract)")
+	})
+
 	t.Run("a stale target version rolls back the whole transaction", func(t *testing.T) {
 		eventID, source, final, _ := advancingFixture(t)
 		updated := updatedResult(source)

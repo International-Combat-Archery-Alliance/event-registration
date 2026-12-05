@@ -928,58 +928,27 @@ func (d *DB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, g
 		WithCondition(existingEntityVersionConditional(dynamoItem.Version).
 			And(expression.Name("GameNo").Equal(expression.Value(dynamoItem.GameNo)))))
 
-	// DynamoDB allows at most one operation per item in a transaction, so the
-	// EVENT row cannot carry both a ConditionCheck and the champion Update.
-	// When a champion change is present, its Update carries the very same
-	// not-FINALIZED condition and replaces the standalone check; otherwise the
-	// check is index 0. Either way the result put is index 1 and target puts
-	// start at index 2.
-	transactItems := make([]types.TransactWriteItem, 0, len(advances)+2)
-	championIndex := -1
-	if champion.Set == nil && !champion.Clear {
-		checkExpr := exprMustBuild(expression.NewBuilder().
-			WithCondition(eventNotFinalizedCondition()))
-		transactItems = append(transactItems, types.TransactWriteItem{
-			ConditionCheck: &types.ConditionCheck{
-				TableName: aws.String(d.tableName),
-				Key: map[string]types.AttributeValue{
-					"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
-					"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
-				},
-				ConditionExpression:       checkExpr.Condition(),
-				ExpressionAttributeNames:  checkExpr.Names(),
-				ExpressionAttributeValues: checkExpr.Values(),
-			},
-		})
-	} else {
-		championIndex = len(transactItems)
-		cond := exprMustBuild(expression.NewBuilder().
-			WithCondition(eventNotFinalizedCondition()))
-		values := map[string]types.AttributeValue{
-			":one": &types.AttributeValueMemberN{Value: "1"},
-		}
-		update := "REMOVE ChampionTeamID ADD Version :one"
-		if champion.Set != nil {
-			update = "SET ChampionTeamID = :champion, Version = Version + :one"
-			values[":champion"] = &types.AttributeValueMemberS{Value: champion.Set.String()}
-		}
-		for k, v := range cond.Values() {
-			values[k] = v
-		}
-		transactItems = append(transactItems, types.TransactWriteItem{
-			Update: &types.Update{
-				TableName: aws.String(d.tableName),
-				Key: map[string]types.AttributeValue{
-					"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
-					"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
-				},
-				UpdateExpression:          aws.String(update),
-				ConditionExpression:       cond.Condition(),
-				ExpressionAttributeNames:  cond.Names(),
-				ExpressionAttributeValues: values,
-			},
-		})
+	// Every result write bumps the EVENT Version in the same transaction
+	// (matching UpdateGameChecked): a concurrent finalize's read-then-Put
+	// must fail if a result landed after finalize read the games. DynamoDB
+	// allows at most one operation per row, so the EVENT action is a single
+	// Update carrying the FINALIZED barrier plus the optional champion
+	// change. It is always index 0; the result put is index 1 and target
+	// puts start at index 2.
+	eventCondition := expression.Name("PK").AttributeExists().
+		And(eventNotFinalizedCondition())
+	values := map[string]types.AttributeValue{
+		":one": &types.AttributeValueMemberN{Value: "1"},
 	}
+	update := "SET Version = Version + :one"
+	if champion.Set != nil {
+		update = "SET ChampionTeamID = :champion, Version = Version + :one"
+		values[":champion"] = &types.AttributeValueMemberS{Value: champion.Set.String()}
+	} else if champion.Clear {
+		update = "REMOVE ChampionTeamID ADD Version :one"
+	}
+	transactItems := make([]types.TransactWriteItem, 0, len(advances)+2)
+	transactItems = append(transactItems, d.eventScheduleUpdate(eventID, eventCondition, update, values))
 
 	transactItems = append(transactItems, types.TransactWriteItem{
 		Put: &types.Put{
@@ -1034,9 +1003,6 @@ func (d *DB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, g
 				if cancellationConflict(reasons, i) {
 					return games.NewVersionConflictError("A downstream game changed concurrently; refetch and retry", err)
 				}
-			}
-			if championIndex >= 0 && cancellationFailed(reasons, championIndex) {
-				return games.NewEventFinalizedError(fmt.Sprintf("Event %q is FINALIZED", eventID), err)
 			}
 			return games.NewFailedToWriteError("Game result transaction failed", err)
 		} else if errors.Is(err, context.DeadlineExceeded) {
