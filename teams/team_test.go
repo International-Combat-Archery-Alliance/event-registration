@@ -71,24 +71,24 @@ func TestTeamValidate(t *testing.T) {
 		assert.Equal(t, REASON_INVALID_TEAM, teamErr.Reason)
 	})
 
-	t.Run("color is optional and must be hex", func(t *testing.T) {
-		withColor := valid
-		color := " #E4572E "
-		withColor.Color = &color
-		assert.NoError(t, withColor.Validate())
+	t.Run("colors are optional and must be hex", func(t *testing.T) {
+		withColors := valid
+		withColors.Colors = []string{" #E4572E ", "#1D3557"}
+		assert.NoError(t, withColors.Validate())
 
-		empty := ""
-		withColor.Color = &empty
-		assert.NoError(t, withColor.Validate())
+		withColors.Colors = nil
+		assert.NoError(t, withColors.Validate())
 
 		bad := valid
-		badColor := "red"
-		bad.Color = &badColor
+		bad.Colors = []string{"red"}
 		assert.Error(t, bad.Validate())
 
 		bad = valid
-		shortHex := "#fff"
-		bad.Color = &shortHex
+		bad.Colors = []string{"#fff"}
 		assert.Error(t, bad.Validate())
+
+		bad = valid
+		bad.Colors = []string{"#E4572E", "#1D3557", "#FFFFFF", "#000000"}
+		assert.Error(t, bad.Validate(), "at most three colors")
 	})
 }

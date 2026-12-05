@@ -42,24 +42,27 @@ type Team struct {
 	Version         int
 	Name            string
 	HomeCity        string
-	Color           *string
+	Colors          []string
 	Status          TeamStatus
 	CaptainPlayerID *uuid.UUID
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
 
-// ValidateColor accepts nil/empty (no color) or a #RRGGBB hex value.
-func ValidateColor(color *string) error {
-	if color == nil {
-		return nil
+// ValidateColors accepts zero to three #RRGGBB values. Empty entries are
+// ignored so clients can submit a blank secondary color.
+func ValidateColors(colors []string) error {
+	if len(colors) > 3 {
+		return NewInvalidTeamError("a team may have at most three colors", nil)
 	}
-	trimmed := strings.TrimSpace(*color)
-	if trimmed == "" {
-		return nil
-	}
-	if !hexColorPattern.MatchString(trimmed) {
-		return NewInvalidTeamError("team color must be a #RRGGBB hex value", nil)
+	for _, color := range colors {
+		trimmed := strings.TrimSpace(color)
+		if trimmed == "" {
+			continue
+		}
+		if !hexColorPattern.MatchString(trimmed) {
+			return NewInvalidTeamError("team colors must be #RRGGBB hex values", nil)
+		}
 	}
 	return nil
 }
@@ -84,7 +87,7 @@ func (t Team) Validate() error {
 	if !t.Status.Valid() {
 		return NewInvalidTeamError("invalid team status", nil)
 	}
-	if err := ValidateColor(t.Color); err != nil {
+	if err := ValidateColors(t.Colors); err != nil {
 		return err
 	}
 	return nil
@@ -94,8 +97,9 @@ func (t Team) Validate() error {
 type Repository interface {
 	CreateTeam(ctx context.Context, team Team) error
 	GetTeam(ctx context.Context, id uuid.UUID) (Team, error)
-	// UpdateTeamColor applies an optimistic color-only update.
-	UpdateTeamColor(ctx context.Context, id uuid.UUID, color *string, version int) (Team, error)
+	// UpdateTeam applies an optimistic update, moving the name reservation
+	// when the team's name changes.
+	UpdateTeam(ctx context.Context, team Team, previousName string, expectedVersion int) (Team, error)
 	// ListTeams pages the name-sorted team directory (GSI1). Cursors are
 	// opaque and come from a previous ListTeams response.
 	ListTeams(ctx context.Context, limit int32, cursor *string) (GetTeamsResponse, error)

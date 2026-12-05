@@ -37,12 +37,12 @@ func (a *API) PostEventsV1Teams(ctx context.Context, request PostEventsV1TeamsRe
 	// reservation key derives from the same normalized form.
 	request.Body.Name = strings.TrimSpace(request.Body.Name)
 	request.Body.HomeCity = strings.TrimSpace(request.Body.HomeCity)
-	if request.Body.Color != nil {
-		trimmedColor := strings.TrimSpace(*request.Body.Color)
-		if trimmedColor == "" {
-			request.Body.Color = nil
+	if request.Body.Colors != nil {
+		colors := normalizeTeamColors(*request.Body.Colors)
+		if len(colors) == 0 {
+			request.Body.Colors = nil
 		} else {
-			request.Body.Color = &trimmedColor
+			request.Body.Colors = &colors
 		}
 	}
 
@@ -200,21 +200,60 @@ func (a *API) PatchEventsV1TeamsByIdTeamId(ctx context.Context, request PatchEve
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	var color *string
-	if request.Body.Color != nil {
-		trimmedColor := strings.TrimSpace(*request.Body.Color)
-		if trimmedColor != "" {
-			color = &trimmedColor
+	existing, err := a.db.GetTeam(ctx, request.TeamId)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+
+		var teamErr *teams.Error
+		if errors.As(err, &teamErr) && teamErr.Reason == teams.REASON_TEAM_DOES_NOT_EXIST {
+			return PatchEventsV1TeamsByIdTeamId404JSONResponse{
+				Code:    NotFound,
+				Message: "Team not found",
+			}, nil
 		}
-	}
-	if err := teams.ValidateColor(color); err != nil {
-		return PatchEventsV1TeamsByIdTeamId400JSONResponse{
-			Code:    InvalidBody,
-			Message: "Invalid team color",
+		logger.Error("Failed to load team for update", "error", err)
+		return PatchEventsV1TeamsByIdTeamId500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to update team",
 		}, nil
 	}
 
-	team, err := a.db.UpdateTeamColor(ctx, request.TeamId, color, request.Body.Version)
+	if request.Body.Version != existing.Version {
+		return PatchEventsV1TeamsByIdTeamId409JSONResponse{
+			Code:    Conflict,
+			Message: "Team changed concurrently; refetch and retry",
+		}, nil
+	}
+
+	updated := existing
+	if request.Body.Name != nil {
+		updated.Name = strings.TrimSpace(*request.Body.Name)
+	}
+	if request.Body.HomeCity != nil {
+		updated.HomeCity = strings.TrimSpace(*request.Body.HomeCity)
+	}
+	if request.Body.Colors != nil {
+		updated.Colors = normalizeTeamColors(*request.Body.Colors)
+	}
+	updated.Version = existing.Version + 1
+	updated.UpdatedAt = time.Now().UTC()
+
+	if err := updated.Validate(); err != nil {
+		var teamErr *teams.Error
+		if errors.As(err, &teamErr) {
+			return PatchEventsV1TeamsByIdTeamId400JSONResponse{
+				Code:    InvalidBody,
+				Message: teamErr.Message,
+			}, nil
+		}
+		return PatchEventsV1TeamsByIdTeamId400JSONResponse{
+			Code:    InvalidBody,
+			Message: "Invalid team body",
+		}, nil
+	}
+
+	saved, err := a.db.UpdateTeam(ctx, updated, existing.Name, existing.Version)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -222,38 +261,33 @@ func (a *API) PatchEventsV1TeamsByIdTeamId(ctx context.Context, request PatchEve
 		var teamErr *teams.Error
 		if errors.As(err, &teamErr) {
 			switch teamErr.Reason {
-			case teams.REASON_TEAM_DOES_NOT_EXIST:
-				return PatchEventsV1TeamsByIdTeamId404JSONResponse{
-					Code:    NotFound,
-					Message: "Team not found",
+			case teams.REASON_TEAM_NAME_TAKEN:
+				return PatchEventsV1TeamsByIdTeamId409JSONResponse{
+					Code:    AlreadyExists,
+					Message: "Team name is already taken",
 				}, nil
 			case teams.REASON_VERSION_CONFLICT:
 				return PatchEventsV1TeamsByIdTeamId409JSONResponse{
 					Code:    Conflict,
 					Message: "Team changed concurrently; refetch and retry",
 				}, nil
-			case teams.REASON_INVALID_TEAM:
-				return PatchEventsV1TeamsByIdTeamId400JSONResponse{
-					Code:    InvalidBody,
-					Message: teamErr.Message,
-				}, nil
 			}
 		}
 
-		logger.Error("Failed to update team color", "error", err)
+		logger.Error("Failed to update team", "error", err)
 		return PatchEventsV1TeamsByIdTeamId500JSONResponse{
 			Code:    InternalError,
-			Message: "Failed to update team color",
+			Message: "Failed to update team",
 		}, nil
 	}
 
-	respTeam, err := teamToApiTeam(team)
+	respTeam, err := teamToApiTeam(saved)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return PatchEventsV1TeamsByIdTeamId500JSONResponse{
 			Code:    InternalError,
-			Message: "Failed to update team color",
+			Message: "Failed to update team",
 		}, nil
 	}
 	return PatchEventsV1TeamsByIdTeamId200JSONResponse{Team: respTeam}, nil
@@ -265,12 +299,18 @@ func teamToApiTeam(team teams.Team) (Team, error) {
 		return Team{}, err
 	}
 
+	var colors *[]string
+	if len(team.Colors) > 0 {
+		copied := append([]string(nil), team.Colors...)
+		colors = &copied
+	}
+
 	return Team{
 		Id:              &team.ID,
 		Version:         &team.Version,
 		Name:            team.Name,
 		HomeCity:        team.HomeCity,
-		Color:           team.Color,
+		Colors:          colors,
 		Status:          &apiStatus,
 		CaptainPlayerId: team.CaptainPlayerID,
 		CreatedAt:       &team.CreatedAt,
@@ -304,12 +344,9 @@ func apiTeamToTeam(team Team) (teams.Team, error) {
 		updatedAt = *team.UpdatedAt
 	}
 
-	var color *string
-	if team.Color != nil {
-		trimmedColor := strings.TrimSpace(*team.Color)
-		if trimmedColor != "" {
-			color = &trimmedColor
-		}
+	var colors []string
+	if team.Colors != nil {
+		colors = normalizeTeamColors(*team.Colors)
 	}
 
 	return teams.Team{
@@ -317,12 +354,23 @@ func apiTeamToTeam(team Team) (teams.Team, error) {
 		Version:         version,
 		Name:            team.Name,
 		HomeCity:        team.HomeCity,
-		Color:           color,
+		Colors:          colors,
 		Status:          status,
 		CaptainPlayerID: team.CaptainPlayerId,
 		CreatedAt:       createdAt,
 		UpdatedAt:       updatedAt,
 	}, nil
+}
+
+func normalizeTeamColors(colors []string) []string {
+	out := make([]string, 0, len(colors))
+	for _, color := range colors {
+		trimmed := strings.TrimSpace(color)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func teamStatusToApiStatus(s teams.TeamStatus) (TeamStatus, error) {

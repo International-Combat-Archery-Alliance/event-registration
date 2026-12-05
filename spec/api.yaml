@@ -357,8 +357,8 @@ paths:
                 $ref: '#/components/schemas/Error'
     patch:
       operationId: PatchEventsV1TeamsByIdTeamId
-      summary: Update a team's display color
-      description: Admin endpoint for optimistic color updates.
+      summary: Update a team
+      description: Admin endpoint for optimistic name, home-city, and color updates.
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -376,7 +376,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TeamColorUpdateRequest'
+              $ref: '#/components/schemas/TeamUpdateRequest'
       responses:
         '200':
           description: The updated team.
@@ -390,7 +390,7 @@ paths:
                   team:
                     $ref: '#/components/schemas/Team'
         '400':
-          description: Invalid color or body.
+          description: Invalid colors or body.
           content:
             application/json:
               schema:
@@ -1534,12 +1534,14 @@ components:
           readOnly: true
           allOf:
             - $ref: '#/components/schemas/TeamStatus'
-        color:
-          type: string
-          nullable: true
-          pattern: '^#[0-9a-fA-F]{6}$'
-          description: Optional hex color used for quick visual identification.
-          example: '#E4572E'
+        colors:
+          type: array
+          maxItems: 3
+          description: Optional ordered team colors (primary first) used for quick visual identification and gradients.
+          items:
+            type: string
+            pattern: '^#[0-9a-fA-F]{6}$'
+          example: ['#E4572E', '#1D3557']
         captainPlayerId:
           type: string
           format: uuid
@@ -1556,17 +1558,31 @@ components:
           format: date-time
           readOnly: true
           example: "2025-08-19T18:46:53.185Z"
-    TeamColorUpdateRequest:
+    TeamUpdateRequest:
       type: object
       required:
         - version
       properties:
-        color:
+        name:
           type: string
-          nullable: true
-          pattern: '^#[0-9a-fA-F]{6}$'
-          description: New display color, or null to clear it.
-          example: '#E4572E'
+          minLength: 3
+          maxLength: 100
+          description: New team name. Omit to keep the current name.
+          example: The Fighting Mongooses
+        homeCity:
+          type: string
+          minLength: 3
+          maxLength: 100
+          description: New home city. Omit to keep the current city.
+          example: Anytown, USA
+        colors:
+          type: array
+          maxItems: 3
+          description: New ordered display colors; an empty array clears them.
+          items:
+            type: string
+            pattern: '^#[0-9a-fA-F]{6}$'
+          example: ['#E4572E', '#1D3557']
         version:
           type: integer
           description: Expected team version for optimistic concurrency.

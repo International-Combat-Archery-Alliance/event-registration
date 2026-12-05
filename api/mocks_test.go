@@ -151,7 +151,7 @@ type mockDB struct {
 	GetRegistrationIntentFunc         func(ctx context.Context, eventId uuid.UUID, email string) (registration.RegistrationIntent, error)
 	CreateTeamFunc                    func(ctx context.Context, team teams.Team) error
 	GetTeamFunc                       func(ctx context.Context, id uuid.UUID) (teams.Team, error)
-	UpdateTeamColorFunc               func(ctx context.Context, id uuid.UUID, color *string, version int) (teams.Team, error)
+	UpdateTeamFunc                    func(ctx context.Context, team teams.Team, previousName string, expectedVersion int) (teams.Team, error)
 	SeedParticipationFunc             func(ctx context.Context, participation teams.Participation, history teams.TeamHistory) error
 	GetParticipationFunc              func(ctx context.Context, eventID, teamID uuid.UUID) (teams.Participation, error)
 	ListParticipationsForEventFunc    func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error)
@@ -229,8 +229,8 @@ func (m *mockDB) GetTeam(ctx context.Context, id uuid.UUID) (teams.Team, error) 
 	return m.GetTeamFunc(ctx, id)
 }
 
-func (m *mockDB) UpdateTeamColor(ctx context.Context, id uuid.UUID, color *string, version int) (teams.Team, error) {
-	return m.UpdateTeamColorFunc(ctx, id, color, version)
+func (m *mockDB) UpdateTeam(ctx context.Context, team teams.Team, previousName string, expectedVersion int) (teams.Team, error) {
+	return m.UpdateTeamFunc(ctx, team, previousName, expectedVersion)
 }
 
 func (m *mockDB) SeedParticipation(ctx context.Context, participation teams.Participation, history teams.TeamHistory) error {

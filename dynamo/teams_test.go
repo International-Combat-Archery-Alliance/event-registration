@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,6 +95,81 @@ func TestTeamNameReservation(t *testing.T) {
 		var teamErr *teams.Error
 		require.ErrorAs(t, err, &teamErr)
 		assert.Equal(t, teams.REASON_TEAM_NAME_TAKEN, teamErr.Reason)
+	})
+}
+
+func TestUpdateTeam(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("updates fields and moves the name reservation", func(t *testing.T) {
+		resetTable(ctx)
+		team := testTeam("Boston Renegades", "Boston, USA")
+		require.NoError(t, db.CreateTeam(ctx, team))
+
+		updated := team
+		updated.Name = "Boston Bowmen"
+		updated.HomeCity = "Cambridge, USA"
+		updated.Colors = []string{"#E4572E", "#1D3557"}
+		updated.Version = team.Version + 1
+		updated.UpdatedAt = time.Now().UTC()
+
+		got, err := db.UpdateTeam(ctx, updated, team.Name, team.Version)
+		require.NoError(t, err)
+		assert.Equal(t, "Boston Bowmen", got.Name)
+		assert.Equal(t, "Cambridge, USA", got.HomeCity)
+		assert.Equal(t, []string{"#E4572E", "#1D3557"}, got.Colors)
+		assert.Equal(t, team.Version+1, got.Version)
+
+		oldReservation, err := dynamoClient.GetItem(ctx, &dynamodb.GetItemInput{
+			TableName: aws.String(tableName),
+			Key: map[string]types.AttributeValue{
+				"PK": &types.AttributeValueMemberS{Value: teamNamePK(teams.NormalizeTeamName(team.Name))},
+				"SK": &types.AttributeValueMemberS{Value: teamNamePK(teams.NormalizeTeamName(team.Name))},
+			},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, oldReservation.Item, "old name reservation should be deleted")
+
+		newReservation, err := dynamoClient.GetItem(ctx, &dynamodb.GetItemInput{
+			TableName: aws.String(tableName),
+			Key: map[string]types.AttributeValue{
+				"PK": &types.AttributeValueMemberS{Value: teamNamePK(teams.NormalizeTeamName(updated.Name))},
+				"SK": &types.AttributeValueMemberS{Value: teamNamePK(teams.NormalizeTeamName(updated.Name))},
+			},
+		})
+		require.NoError(t, err)
+		assert.NotEmpty(t, newReservation.Item, "new name reservation should exist")
+	})
+
+	t.Run("rejects a name owned by another team", func(t *testing.T) {
+		resetTable(ctx)
+		first := testTeam("Boston Renegades", "Boston, USA")
+		second := testTeam("Cambridge Collective", "Cambridge, USA")
+		require.NoError(t, db.CreateTeam(ctx, first))
+		require.NoError(t, db.CreateTeam(ctx, second))
+
+		updated := second
+		updated.Name = first.Name
+		updated.Version = second.Version + 1
+		_, err := db.UpdateTeam(ctx, updated, second.Name, second.Version)
+		require.Error(t, err)
+		var teamErr *teams.Error
+		require.ErrorAs(t, err, &teamErr)
+		assert.Equal(t, teams.REASON_TEAM_NAME_TAKEN, teamErr.Reason)
+	})
+
+	t.Run("rejects a stale version", func(t *testing.T) {
+		resetTable(ctx)
+		team := testTeam("Version Guard", "Anytown, USA")
+		require.NoError(t, db.CreateTeam(ctx, team))
+
+		updated := team
+		updated.Version = team.Version + 1
+		_, err := db.UpdateTeam(ctx, updated, team.Name, team.Version+1)
+		require.Error(t, err)
+		var teamErr *teams.Error
+		require.ErrorAs(t, err, &teamErr)
+		assert.Equal(t, teams.REASON_VERSION_CONFLICT, teamErr.Reason)
 	})
 }
 

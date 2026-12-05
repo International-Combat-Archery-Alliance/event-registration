@@ -30,7 +30,7 @@ type teamDynamo struct {
 	Name            string
 	NormalizedName  string
 	HomeCity        string
-	Color           *string
+	Colors          []string
 	Status          string
 	CaptainPlayerID *string
 	CreatedAt       time.Time
@@ -74,7 +74,7 @@ func newTeamDynamo(team teams.Team) teamDynamo {
 		Name:            team.Name,
 		NormalizedName:  normalized,
 		HomeCity:        team.HomeCity,
-		Color:           team.Color,
+		Colors:          team.Colors,
 		Status:          string(team.Status),
 		CaptainPlayerID: captainID,
 		CreatedAt:       team.CreatedAt.UTC(),
@@ -100,7 +100,7 @@ func teamFromTeamDynamo(item teamDynamo) (teams.Team, error) {
 		Version:         item.Version,
 		Name:            item.Name,
 		HomeCity:        item.HomeCity,
-		Color:           item.Color,
+		Colors:          item.Colors,
 		Status:          teams.TeamStatus(item.Status),
 		CaptainPlayerID: captainID,
 		CreatedAt:       item.CreatedAt,
@@ -210,56 +210,103 @@ func (d *DB) GetTeam(ctx context.Context, id uuid.UUID) (teams.Team, error) {
 	return team, nil
 }
 
-func (d *DB) UpdateTeamColor(ctx context.Context, id uuid.UUID, color *string, version int) (teams.Team, error) {
+func (d *DB) UpdateTeam(ctx context.Context, team teams.Team, previousName string, expectedVersion int) (teams.Team, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	update := expression.
-		Set(expression.Name("Version"), expression.Value(version+1)).
-		Set(expression.Name("UpdatedAt"), expression.Value(time.Now().UTC()))
-	if color == nil {
-		update = update.Remove(expression.Name("Color"))
-	} else {
-		update = update.Set(expression.Name("Color"), expression.Value(*color))
+	dynamoTeam := newTeamDynamo(team)
+	teamItem, err := attributevalue.MarshalMap(dynamoTeam)
+	if err != nil {
+		return teams.Team{}, teams.NewFailedToTranslateToDBModelError("Failed to convert Team to teamDynamo", err)
 	}
-	expr := exprMustBuild(expression.NewBuilder().
-		WithUpdate(update).
-		WithCondition(expression.Name("Version").Equal(expression.Value(version))))
+	teamExpr := exprMustBuild(expression.NewBuilder().
+		WithCondition(expression.Name("Version").Equal(expression.Value(expectedVersion))))
 
-	result, err := d.dynamoClient.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: aws.String(d.tableName),
-		Key: map[string]types.AttributeValue{
-			"PK": &types.AttributeValueMemberS{Value: teamPK(id)},
-			"SK": &types.AttributeValueMemberS{Value: teamPK(id)},
+	transactItems := []types.TransactWriteItem{
+		{
+			Put: &types.Put{
+				TableName:                 aws.String(d.tableName),
+				Item:                      teamItem,
+				ConditionExpression:       teamExpr.Condition(),
+				ExpressionAttributeNames:  teamExpr.Names(),
+				ExpressionAttributeValues: teamExpr.Values(),
+			},
 		},
-		ConditionExpression:       expr.Condition(),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
-		ReturnValues:              types.ReturnValueAllNew,
+	}
+
+	oldNormalized := teams.NormalizeTeamName(previousName)
+	newNormalized := dynamoTeam.NormalizedName
+	nameChanged := oldNormalized != newNormalized
+	if nameChanged {
+		oldReservationPK := teamNamePK(oldNormalized)
+		deleteExpr := exprMustBuild(expression.NewBuilder().
+			WithCondition(expression.Name("TeamID").Equal(expression.Value(dynamoTeam.ID))))
+		transactItems = append(transactItems, types.TransactWriteItem{
+			Delete: &types.Delete{
+				TableName: aws.String(d.tableName),
+				Key: map[string]types.AttributeValue{
+					"PK": &types.AttributeValueMemberS{Value: oldReservationPK},
+					"SK": &types.AttributeValueMemberS{Value: oldReservationPK},
+				},
+				ConditionExpression:       deleteExpr.Condition(),
+				ExpressionAttributeNames:  deleteExpr.Names(),
+				ExpressionAttributeValues: deleteExpr.Values(),
+			},
+		})
+
+		reservation := teamNameDynamo{
+			PK:        teamNamePK(newNormalized),
+			SK:        teamNamePK(newNormalized),
+			TeamID:    dynamoTeam.ID,
+			CreatedAt: time.Now().UTC(),
+		}
+		reservationItem, err := attributevalue.MarshalMap(reservation)
+		if err != nil {
+			return teams.Team{}, teams.NewFailedToTranslateToDBModelError("Failed to convert team name reservation to dynamo model", err)
+		}
+		reservationExpr := exprMustBuild(expression.NewBuilder().
+			WithCondition(expression.Name("PK").AttributeNotExists()))
+		transactItems = append(transactItems, types.TransactWriteItem{
+			Put: &types.Put{
+				TableName:                 aws.String(d.tableName),
+				Item:                      reservationItem,
+				ConditionExpression:       reservationExpr.Condition(),
+				ExpressionAttributeNames:  reservationExpr.Names(),
+				ExpressionAttributeValues: reservationExpr.Values(),
+			},
+		})
+	}
+
+	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: transactItems,
 	})
 	if err != nil {
-		var condCheckFailedErr *types.ConditionalCheckFailedException
-		if errors.As(err, &condCheckFailedErr) {
-			return teams.Team{}, teams.NewVersionConflictError(fmt.Sprintf("Team with ID %q changed concurrently", id), err)
+		var transactionFailedErr *types.TransactionCanceledException
+		if errors.As(err, &transactionFailedErr) {
+			for index, reason := range transactionFailedErr.CancellationReasons {
+				if reason.Code == nil || *reason.Code != "ConditionalCheckFailed" {
+					continue
+				}
+				if index == 0 {
+					return teams.Team{}, teams.NewVersionConflictError(fmt.Sprintf("Team with ID %q changed concurrently", team.ID), err)
+				}
+				if nameChanged && index == len(transactItems)-1 {
+					return teams.Team{}, teams.NewTeamNameTakenError(fmt.Sprintf("Team name %q is already taken", team.Name), err)
+				}
+			}
+			return teams.Team{}, teams.NewFailedToWriteError("Team update transaction failed", err)
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return teams.Team{}, teams.NewTimeoutError("UpdateTeamColor timed out")
+			return teams.Team{}, teams.NewTimeoutError("UpdateTeam timed out")
 		}
-		return teams.Team{}, teams.NewFailedToWriteError("Failed to update team color", err)
+		return teams.Team{}, teams.NewFailedToWriteError("Failed to update team", err)
 	}
 
-	var item teamDynamo
-	if err := attributevalue.UnmarshalMap(result.Attributes, &item); err != nil {
-		return teams.Team{}, teams.NewFailedToTranslateToDBModelError("Failed to parse updated team", err)
-	}
-	team, err := teamFromTeamDynamo(item)
+	updated, err := teamFromTeamDynamo(dynamoTeam)
 	if err != nil {
 		return teams.Team{}, teams.NewFailedToTranslateToDBModelError("Failed to parse updated team", err)
 	}
-	if !team.Status.Valid() {
-		return teams.Team{}, teams.NewFailedToFetchError("Stored team has invalid status", nil)
-	}
-	return team, nil
+	return updated, nil
 }
 
 // ListTeams pages the TEAM GSI name-first: GSI1SK is NAME#<normalized>#<id>,
