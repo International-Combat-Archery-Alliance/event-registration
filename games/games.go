@@ -86,6 +86,30 @@ func (s GameSlot) Valid() bool {
 	return s == GameSlotA || s == GameSlotB
 }
 
+// GameFeedOutcome says which outcome of a feeder game fills a consumer's
+// slot. The zero value "" is backwards-compatible and means WINNER.
+type GameFeedOutcome string
+
+const (
+	GameFeedWinner GameFeedOutcome = "WINNER"
+	GameFeedLoser  GameFeedOutcome = "LOSER"
+)
+
+// Valid reports whether o is an explicit feed outcome. The zero value is not
+// explicit; use OrWinner to resolve it to its default meaning.
+func (o GameFeedOutcome) Valid() bool {
+	return o == GameFeedWinner || o == GameFeedLoser
+}
+
+// OrWinner resolves the backwards-compatible zero value to WINNER and returns
+// every other value unchanged.
+func (o GameFeedOutcome) OrWinner() GameFeedOutcome {
+	if o == "" {
+		return GameFeedWinner
+	}
+	return o
+}
+
 // Side is one participant in a game. A bye side carries no team; a playoff
 // side may be undetermined (no team, not a bye) until its feeder games
 // resolve.
@@ -104,25 +128,29 @@ func (s Side) Real() bool {
 // LastGameNo high-water mark at creation and never renumbered or recycled.
 // ID stays the internal item identity.
 type Game struct {
-	ID           uuid.UUID
-	EventID      uuid.UUID
-	GameNo       int
-	Phase        GamePhase
-	Round        int
-	Seq          int
-	Status       GameStatus
-	SideA        Side
-	SideB        Side
-	ScoreA       *int
-	ScoreB       *int
-	ForfeitSide  *GameSlot
-	NextGameID   *uuid.UUID
-	NextGameSlot *GameSlot
-	PrevAID      *uuid.UUID
-	PrevBID      *uuid.UUID
-	Notes        *string
-	StartTime    *time.Time
-	Version      int
+	ID                uuid.UUID
+	EventID           uuid.UUID
+	GameNo            int
+	Phase             GamePhase
+	Round             int
+	Seq               int
+	Status            GameStatus
+	SideA             Side
+	SideB             Side
+	ScoreA            *int
+	ScoreB            *int
+	ForfeitSide       *GameSlot
+	NextGameID        *uuid.UUID
+	NextGameSlot      *GameSlot
+	LoserNextGameID   *uuid.UUID
+	LoserNextGameSlot *GameSlot
+	PrevAID           *uuid.UUID
+	PrevBID           *uuid.UUID
+	PrevAOutcome      GameFeedOutcome
+	PrevBOutcome      GameFeedOutcome
+	Notes             *string
+	StartTime         *time.Time
+	Version           int
 }
 
 // Repository is the persistence port for games. ListGamesForEvent returns
@@ -232,6 +260,35 @@ func (g Game) Validate() error {
 		if score != nil && *score < 0 {
 			return NewInvalidGameResultError("scores must not be negative", nil)
 		}
+	}
+
+	// Loser feeders and explicit feed outcomes are bracket metadata: only a
+	// PLAYOFF game can carry them. The zero outcome is the backwards-compatible
+	// WINNER default and needs no feeder check.
+	loserPathSet := g.LoserNextGameID != nil || g.LoserNextGameSlot != nil
+	outcomeSet := g.PrevAOutcome != "" || g.PrevBOutcome != ""
+	if (loserPathSet || outcomeSet) && g.Phase != GamePhasePlayoff {
+		return NewInvalidGamePhaseError("playoff feed metadata requires PLAYOFF phase", nil)
+	}
+	if g.PrevAOutcome != "" && !g.PrevAOutcome.Valid() {
+		return NewInvalidGameResultError(fmt.Sprintf("invalid prev A feed outcome %q", string(g.PrevAOutcome)), nil)
+	}
+	if g.PrevBOutcome != "" && !g.PrevBOutcome.Valid() {
+		return NewInvalidGameResultError(fmt.Sprintf("invalid prev B feed outcome %q", string(g.PrevBOutcome)), nil)
+	}
+	if g.PrevAOutcome != "" && g.PrevAID == nil {
+		return NewInvalidGameResultError("prev A feed outcome requires a prev A game", nil)
+	}
+	if g.PrevBOutcome != "" && g.PrevBID == nil {
+		return NewInvalidGameResultError("prev B feed outcome requires a prev B game", nil)
+	}
+	if g.LoserNextGameSlot != nil && !g.LoserNextGameSlot.Valid() {
+		return NewInvalidGameResultError(fmt.Sprintf("invalid loser next slot %q", string(*g.LoserNextGameSlot)), nil)
+	}
+	// A loser advances only from a game that also advances its winner, so the
+	// winner path must be complete before a loser edge may be attached.
+	if loserPathSet && (g.NextGameID == nil || g.NextGameSlot == nil) {
+		return NewInvalidGameResultError("loser path requires a winner path", nil)
 	}
 
 	switch g.Status {
