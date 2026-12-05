@@ -53,6 +53,11 @@ type Event struct {
 	// server state like Status: a PATCH carries it forward and can never set
 	// or clear it.
 	ChampionTeamID *uuid.UUID
+	// PlayoffGeneration is the playoff-bracket epoch marker. It is set when
+	// the first playoff bracket is generated and never cleared, so it makes
+	// the qualifying schedule permanently immutable once a bracket exists. It
+	// is an internal counter carried on the event item, not an API field.
+	PlayoffGeneration int
 }
 
 type EventMediaType string
@@ -210,6 +215,7 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		LastGameNo:         existingEvent.LastGameNo,
 		Tiebreakers:        event.Tiebreakers,
 		ChampionTeamID:     existingEvent.ChampionTeamID,
+		PlayoffGeneration:  existingEvent.PlayoffGeneration,
 	}
 
 	err = repo.UpdateEvent(ctx, updatedEvent)

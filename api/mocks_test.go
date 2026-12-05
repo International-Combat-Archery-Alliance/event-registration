@@ -164,6 +164,7 @@ type mockDB struct {
 	UpdateGameResultAdvancingFunc     func(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error
 	DeleteGamesFunc                   func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
 	BeginScheduleWriteFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
+	BeginPlayoffWriteFunc             func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
 	ReserveGameNumbersFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
 	CreateScheduledGameFunc           func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	DeleteScheduledGameFunc           func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
@@ -300,6 +301,13 @@ func (m *mockDB) DeleteGames(ctx context.Context, eventID uuid.UUID, epochVersio
 func (m *mockDB) BeginScheduleWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
 	if m.BeginScheduleWriteFunc != nil {
 		return m.BeginScheduleWriteFunc(ctx, eventID, expectedVersion)
+	}
+	return expectedVersion + 1, nil
+}
+
+func (m *mockDB) BeginPlayoffWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
+	if m.BeginPlayoffWriteFunc != nil {
+		return m.BeginPlayoffWriteFunc(ctx, eventID, expectedVersion)
 	}
 	return expectedVersion + 1, nil
 }

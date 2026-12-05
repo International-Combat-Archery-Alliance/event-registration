@@ -166,6 +166,7 @@ func TestGameRoundTripPlayoffLinks(t *testing.T) {
 	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
 
 	nextID, loserNextID, prevA, prevB := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	sideSourceA, sideSourceB := uuid.New(), uuid.New()
 	nextSlot, loserSlot := games.GameSlotA, games.GameSlotB
 	a, b := uuid.New(), uuid.New()
 
@@ -177,8 +178,8 @@ func TestGameRoundTripPlayoffLinks(t *testing.T) {
 		Round:             1,
 		Seq:               1,
 		Status:            games.GameStatusScheduled,
-		SideA:             games.Side{TeamID: &a},
-		SideB:             games.Side{TeamID: &b},
+		SideA:             games.Side{TeamID: &a, AdvancedFrom: &sideSourceA},
+		SideB:             games.Side{TeamID: &b, AdvancedFrom: &sideSourceB},
 		NextGameID:        &nextID,
 		NextGameSlot:      &nextSlot,
 		LoserNextGameID:   &loserNextID,
@@ -199,6 +200,10 @@ func TestGameRoundTripPlayoffLinks(t *testing.T) {
 	assert.Equal(t, *game.LoserNextGameSlot, *got.LoserNextGameSlot)
 	assert.Equal(t, game.PrevAOutcome, got.PrevAOutcome, "LOSER round-trips exactly")
 	assert.Equal(t, game.PrevBOutcome, got.PrevBOutcome, "an explicit WINNER round-trips exactly")
+	require.NotNil(t, got.SideA.AdvancedFrom)
+	require.NotNil(t, got.SideB.AdvancedFrom)
+	assert.Equal(t, sideSourceA, *got.SideA.AdvancedFrom)
+	assert.Equal(t, sideSourceB, *got.SideB.AdvancedFrom)
 
 	zero := games.Game{
 		ID:      uuid.New(),
@@ -217,6 +222,8 @@ func TestGameRoundTripPlayoffLinks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, games.GameFeedOutcome(""), gotZero.PrevAOutcome)
 	assert.Equal(t, games.GameFeedOutcome(""), gotZero.PrevBOutcome)
+	assert.Nil(t, gotZero.SideA.AdvancedFrom)
+	assert.Nil(t, gotZero.SideB.AdvancedFrom)
 }
 
 // advancingFixture seeds a semifinal that feeds the final's A slot and the
@@ -346,6 +353,33 @@ func TestUpdateGameResultAdvancing(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, event.ChampionTeamID)
 		assert.Equal(t, 1, event.Version)
+	})
+
+	t.Run("a target at the same version but a different game number is rejected", func(t *testing.T) {
+		eventID, source, final, _ := advancingFixture(t)
+		updated := updatedResult(source)
+		winner := *source.SideA.TeamID
+
+		finalTarget := final
+		finalTarget.SideA = games.Side{TeamID: &winner}
+		// Simulate a caller whose target is a different game regenerated at
+		// the same slot: same Version but a different GameNo identity.
+		finalTarget.GameNo = 999
+
+		advances := []games.ResultAdvancement{{
+			Advancement:   games.Advancement{TargetID: final.ID, Slot: games.GameSlotA, TeamID: winner},
+			Target:        finalTarget,
+			TargetVersion: final.Version,
+		}}
+		err := db.UpdateGameResultAdvancing(ctx, eventID, updated, advances, games.ChampionChange{})
+		require.Error(t, err)
+		var gameErr *games.Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
+
+		gotSource, err := db.GetGameByNumber(ctx, eventID, source.GameNo)
+		require.NoError(t, err)
+		assert.Equal(t, games.GameStatusScheduled, gotSource.Status, "the result is rolled back")
 	})
 
 	t.Run("clears the champion", func(t *testing.T) {
@@ -868,6 +902,118 @@ func TestBeginScheduleWrite(t *testing.T) {
 		var gameErr *games.Error
 		require.ErrorAs(t, err, &gameErr)
 		assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
+	})
+}
+
+func TestBeginPlayoffWrite(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("sets the marker and bumps the event epochs", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+
+		epoch, err := db.BeginPlayoffWrite(ctx, eventID, 1)
+		require.NoError(t, err)
+		assert.Equal(t, 2, epoch)
+
+		got, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
+		assert.Equal(t, 2, got.Version)
+		assert.Equal(t, 1, got.ScheduleGeneration)
+		assert.Equal(t, 1, got.PlayoffGeneration, "the first bracket generation sets the marker")
+	})
+
+	t.Run("a stale version is a conflict", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+
+		_, err := db.BeginPlayoffWrite(ctx, eventID, 99)
+		require.Error(t, err)
+		var gameErr *games.Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
+	})
+
+	t.Run("qualifying writes are locked after the marker", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+
+		qualifying := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
+		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{qualifying}))
+
+		epoch, err := db.BeginPlayoffWrite(ctx, eventID, 1)
+		require.NoError(t, err)
+
+		_, err = db.BeginScheduleWrite(ctx, eventID, epoch)
+		require.Error(t, err)
+		var gameErr *games.Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, games.REASON_QUALIFYING_LOCKED, gameErr.Reason)
+
+		created := testGame(eventID, 2, games.GamePhaseQualifying, 2, 1)
+		err = db.CreateScheduledGame(ctx, eventID, epoch, created)
+		require.Error(t, err)
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, games.REASON_QUALIFYING_LOCKED, gameErr.Reason)
+
+		stored, err := db.GetGameByNumber(ctx, eventID, qualifying.GameNo)
+		require.NoError(t, err)
+		stored.Status = games.GameStatusCompleted
+		stored.ScoreA, stored.ScoreB = ptrInt(10), ptrInt(5)
+		stored.Version++
+		err = db.UpdateGameChecked(ctx, eventID, stored)
+		require.Error(t, err)
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, games.REASON_QUALIFYING_LOCKED, gameErr.Reason)
+	})
+
+	t.Run("playoff schedule edits and deletes remain allowed", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+
+		playoffA := testGame(eventID, 1, games.GamePhasePlayoff, 1, 1)
+		playoffB := testGame(eventID, 2, games.GamePhasePlayoff, 1, 2)
+		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{playoffA, playoffB}))
+
+		epoch, err := db.BeginPlayoffWrite(ctx, eventID, 1)
+		require.NoError(t, err)
+
+		stored, err := db.GetGameByNumber(ctx, eventID, playoffA.GameNo)
+		require.NoError(t, err)
+
+		// A stale playoff edit is still a version conflict, not a qualifying
+		// lock: the marker is deliberately absent from a PLAYOFF condition.
+		staleTeam := uuid.New()
+		staleEdit := stored
+		staleEdit.SideA = games.Side{TeamID: &staleTeam}
+		staleEdit.Version++
+		err = db.UpdateGameScheduleChecked(ctx, eventID, epoch-1, stored, staleEdit)
+		require.Error(t, err)
+		var staleErr *games.Error
+		require.ErrorAs(t, err, &staleErr)
+		assert.Equal(t, games.REASON_VERSION_CONFLICT, staleErr.Reason)
+
+		overrideTeam := uuid.New()
+		edited := stored
+		edited.SideA = games.Side{TeamID: &overrideTeam}
+		edited.Version++
+		require.NoError(t, db.UpdateGameScheduleChecked(ctx, eventID, epoch, stored, edited))
+
+		event, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
+		toDelete, err := db.GetGameByNumber(ctx, eventID, playoffB.GameNo)
+		require.NoError(t, err)
+		require.NoError(t, db.DeleteScheduledGame(ctx, eventID, event.Version, toDelete))
+
+		_, err = db.GetGameByNumber(ctx, eventID, playoffB.GameNo)
+		require.Error(t, err)
+		var gameErr *games.Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, games.REASON_GAME_DOES_NOT_EXIST, gameErr.Reason)
 	})
 }
 

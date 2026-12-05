@@ -71,7 +71,12 @@ func TestGenerateSingleEliminationRoundOneFixtures(t *testing.T) {
 		{7, []string{"1vB", "4v5", "3v6", "2v7"}, []int{1}},
 		{8, []string{"1v8", "4v5", "3v6", "2v7"}, nil},
 		{9, []string{"1vB", "8v9", "5vB", "4vB", "3vB", "6vB", "7vB", "2vB"}, []int{1, 2, 3, 4, 5, 6, 7}},
+		{10, []string{"1vB", "8v9", "5vB", "4vB", "3vB", "6vB", "7v10", "2vB"}, []int{1, 2, 3, 4, 5, 6}},
+		{11, []string{"1vB", "8v9", "5vB", "4vB", "3vB", "6v11", "7v10", "2vB"}, []int{1, 2, 3, 4, 5}},
 		{12, []string{"1vB", "8v9", "5v12", "4vB", "3vB", "6v11", "7v10", "2vB"}, []int{1, 2, 3, 4}},
+		{13, []string{"1vB", "8v9", "5v12", "4v13", "3vB", "6v11", "7v10", "2vB"}, []int{1, 2, 3}},
+		{14, []string{"1vB", "8v9", "5v12", "4v13", "3v14", "6v11", "7v10", "2vB"}, []int{1, 2}},
+		{15, []string{"1vB", "8v9", "5v12", "4v13", "3v14", "6v11", "7v10", "2v15"}, []int{1}},
 		{16, []string{"1v16", "8v9", "5v12", "4v13", "3v14", "6v11", "7v10", "2v15"}, nil},
 	}
 
@@ -958,6 +963,320 @@ func TestComputePlacementErrors(t *testing.T) {
 		_, err := ComputePlacement(games, qualifying[:len(qualifying)-1])
 		require.Error(t, err)
 	})
+}
+
+func TestResolveSlotChanges(t *testing.T) {
+	slotA, slotB := GameSlotA, GameSlotB
+	a, b := testTeams()
+
+	makeFeeder := func(id, next, loserNext uuid.UUID) Game {
+		return Game{
+			ID:                id,
+			Phase:             GamePhasePlayoff,
+			Round:             1,
+			Seq:               1,
+			Status:            GameStatusCompleted,
+			SideA:             realSide(a),
+			SideB:             realSide(b),
+			ScoreA:            intPtr(10),
+			ScoreB:            intPtr(5),
+			NextGameID:        &next,
+			NextGameSlot:      &slotA,
+			LoserNextGameID:   &loserNext,
+			LoserNextGameSlot: &slotB,
+		}
+	}
+	target := func(id uuid.UUID, aSide, bSide Side) Game {
+		return Game{ID: id, Phase: GamePhasePlayoff, Round: 2, Seq: 1, Status: GameStatusScheduled, SideA: aSide, SideB: bSide}
+	}
+
+	t.Run("fills empty winner and loser slots", func(t *testing.T) {
+		feederID, nextID, loserID := uuid.New(), uuid.New(), uuid.New()
+		bracket := []Game{
+			target(nextID, Side{}, Side{}),
+			target(loserID, Side{}, Side{}),
+		}
+		changes := ResolveSlotChanges(bracket, makeFeeder(feederID, nextID, loserID))
+		require.Len(t, changes, 2)
+		assert.Equal(t, nextID, changes[0].TargetID)
+		assert.Equal(t, GameSlotA, changes[0].Slot)
+		require.NotNil(t, changes[0].TeamID)
+		assert.Equal(t, a, *changes[0].TeamID)
+		assert.Equal(t, loserID, changes[1].TargetID)
+		assert.Equal(t, GameSlotB, changes[1].Slot)
+		require.NotNil(t, changes[1].TeamID)
+		assert.Equal(t, b, *changes[1].TeamID)
+	})
+
+	t.Run("correcting a result overwrites this game's own fill", func(t *testing.T) {
+		feederID, nextID, loserID := uuid.New(), uuid.New(), uuid.New()
+		previousWinner := uuid.New()
+		bracket := []Game{
+			target(nextID, Side{TeamID: &previousWinner, AdvancedFrom: &feederID}, Side{}),
+			target(loserID, Side{}, Side{}),
+		}
+		changes := ResolveSlotChanges(bracket, makeFeeder(feederID, nextID, loserID))
+		require.Len(t, changes, 2)
+		require.NotNil(t, changes[0].TeamID)
+		assert.Equal(t, a, *changes[0].TeamID, "the corrected winner replaces the old auto-fill")
+	})
+
+	t.Run("admin-filled slots are never overwritten", func(t *testing.T) {
+		feederID, nextID, loserID := uuid.New(), uuid.New(), uuid.New()
+		adminTeam := uuid.New()
+		otherFeeder := uuid.New()
+		bracket := []Game{
+			target(nextID, Side{TeamID: &adminTeam}, Side{}),                              // nil provenance
+			target(loserID, Side{}, Side{TeamID: &adminTeam, AdvancedFrom: &otherFeeder}), // different feeder
+		}
+		changes := ResolveSlotChanges(bracket, makeFeeder(feederID, nextID, loserID))
+		assert.Empty(t, changes, "neither slot belongs to this feeder")
+	})
+
+	t.Run("retraction clears only this game's own fills", func(t *testing.T) {
+		feederID, nextID, loserID := uuid.New(), uuid.New(), uuid.New()
+		otherFeeder := uuid.New()
+		ownTeam, otherTeam := uuid.New(), uuid.New()
+		updated := makeFeeder(feederID, nextID, loserID)
+		updated.Status = GameStatusScheduled
+		bracket := []Game{
+			target(nextID, Side{TeamID: &ownTeam, AdvancedFrom: &feederID}, Side{}),
+			target(loserID, Side{TeamID: &otherTeam, AdvancedFrom: &otherFeeder}, Side{}),
+		}
+		changes := ResolveSlotChanges(bracket, updated)
+		require.Len(t, changes, 1)
+		assert.Equal(t, nextID, changes[0].TargetID)
+		assert.Nil(t, changes[0].TeamID)
+	})
+
+	t.Run("double forfeit clears both paths", func(t *testing.T) {
+		feederID, nextID, loserID := uuid.New(), uuid.New(), uuid.New()
+		team := uuid.New()
+		updated := makeFeeder(feederID, nextID, loserID)
+		updated.Status = GameStatusDoubleForfeit
+		bracket := []Game{
+			target(nextID, Side{TeamID: &team, AdvancedFrom: &feederID}, Side{}),
+			target(loserID, Side{TeamID: &team, AdvancedFrom: &feederID}, Side{}),
+		}
+		changes := ResolveSlotChanges(bracket, updated)
+		require.Len(t, changes, 2)
+		assert.Nil(t, changes[0].TeamID)
+		assert.Nil(t, changes[1].TeamID)
+	})
+
+	t.Run("in progress produces no changes when it filled nothing", func(t *testing.T) {
+		feederID, nextID, loserID := uuid.New(), uuid.New(), uuid.New()
+		updated := makeFeeder(feederID, nextID, loserID)
+		updated.Status = GameStatusInProgress
+		bracket := []Game{
+			target(nextID, Side{}, Side{}),
+			target(loserID, Side{}, Side{}),
+		}
+		assert.Empty(t, ResolveSlotChanges(bracket, updated))
+	})
+
+	t.Run("bye rows produce no changes", func(t *testing.T) {
+		feederID, nextID, loserID := uuid.New(), uuid.New(), uuid.New()
+		updated := makeFeeder(feederID, nextID, loserID)
+		updated.Status = GameStatusBye
+		bracket := []Game{
+			target(nextID, Side{TeamID: &a, AdvancedFrom: &feederID}, Side{}),
+			target(loserID, Side{}, Side{}),
+		}
+		assert.Empty(t, ResolveSlotChanges(bracket, updated))
+	})
+}
+
+func TestBracketResolved(t *testing.T) {
+	resolved := []Game{
+		{Status: GameStatusCompleted},
+		{Status: GameStatusForfeit},
+		{Status: GameStatusDoubleForfeit},
+		{Status: GameStatusBye},
+	}
+	assert.True(t, BracketResolved(resolved))
+
+	for _, unresolved := range []GameStatus{
+		GameStatusScheduled, GameStatusInProgress, GameStatusCancelled,
+	} {
+		bracket := append(append([]Game{}, resolved...), Game{Status: unresolved})
+		assert.False(t, BracketResolved(bracket), "%s must not count as resolved", unresolved)
+	}
+}
+
+func TestComputePlacementDoubleForfeitFinal(t *testing.T) {
+	games, seeds := resolveEightBracket(t)
+	s := seeds
+	for i := range games {
+		if IsFinal(games[i]) {
+			games[i].Status = GameStatusDoubleForfeit
+			games[i].ScoreA, games[i].ScoreB = nil, nil
+		}
+	}
+
+	// Finalists are seed 1 and seed 2; rank says seed 2 is better.
+	qualifying := make([]RankedTeam, 0, len(s))
+	ranks := map[uuid.UUID]int{s[0]: 2, s[1]: 1, s[2]: 3, s[3]: 4, s[4]: 5, s[5]: 6, s[6]: 7, s[7]: 8}
+	for _, id := range s {
+		qualifying = append(qualifying, RankedTeam{TeamID: id, QualifyingRank: ranks[id]})
+	}
+
+	got, err := ComputePlacement(games, qualifying)
+	require.NoError(t, err)
+	placements := placementMap(got)
+	assert.Equal(t, 1, placements[s[1]], "better-ranked finalist is first")
+	assert.Equal(t, 2, placements[s[0]], "other finalist is second")
+	_, champion := Champion(games)
+	assert.False(t, champion, "a double-forfeited final has no champion")
+}
+
+func TestComputePlacementDoubleForfeitThirdPlace(t *testing.T) {
+	games, seeds := resolveEightBracket(t)
+	s := seeds
+	for i := range games {
+		if thirdPlaceGame(games[i]) {
+			games[i].Status = GameStatusDoubleForfeit
+			games[i].ScoreA, games[i].ScoreB = nil, nil
+		}
+	}
+
+	// Third-place participants are seed 4 and seed 3; rank says seed 3 is better.
+	ranks := map[uuid.UUID]int{s[0]: 1, s[1]: 2, s[2]: 3, s[3]: 4, s[4]: 5, s[5]: 6, s[6]: 7, s[7]: 8}
+	qualifying := make([]RankedTeam, 0, len(s))
+	for _, id := range s {
+		qualifying = append(qualifying, RankedTeam{TeamID: id, QualifyingRank: ranks[id]})
+	}
+
+	got, err := ComputePlacement(games, qualifying)
+	require.NoError(t, err)
+	placements := placementMap(got)
+	assert.Equal(t, 3, placements[s[2]], "better-ranked participant is third")
+	assert.Equal(t, 4, placements[s[3]], "other participant is fourth")
+}
+
+func TestComputePlacementN3DoubleForfeitSemifinal(t *testing.T) {
+	seeds, _ := playoffSeeds(3)
+	games, err := GenerateSingleElimination(uuid.New(), seeds)
+	require.NoError(t, err)
+
+	// The one real semifinal (seed 2 v seed 3) is a double forfeit.
+	for i := range games {
+		if games[i].Round == 1 && games[i].Seq == 2 {
+			games[i].Status = GameStatusDoubleForfeit
+			games[i].ScoreA, games[i].ScoreB = nil, nil
+		}
+	}
+
+	// The final is resolved by an admin override that includes a fourth
+	// qualified team, so the other semifinalist can fall through.
+	extra := uuid.New()
+	for i := range games {
+		if games[i].Round == 2 && games[i].Seq == 1 {
+			games[i].Status = GameStatusCompleted
+			games[i].SideA = realSide(seeds[0])
+			games[i].SideB = realSide(extra)
+			games[i].ScoreA, games[i].ScoreB = intPtr(10), intPtr(4)
+		}
+	}
+
+	qualifying := []RankedTeam{
+		{TeamID: seeds[0], QualifyingRank: 2},
+		{TeamID: seeds[1], QualifyingRank: 3},
+		{TeamID: seeds[2], QualifyingRank: 1},
+		{TeamID: extra, QualifyingRank: 4},
+	}
+	got, err := ComputePlacement(games, qualifying)
+	require.NoError(t, err)
+	assert.Equal(t, map[uuid.UUID]int{
+		seeds[0]: 1,
+		extra:    2,
+		seeds[2]: 3,
+		seeds[1]: 4,
+	}, placementMap(got), "the better-ranked semifinalist is third; the other is never-won")
+}
+
+func TestValidateBracketHardening(t *testing.T) {
+	generated := func(t *testing.T, n int) []Game {
+		t.Helper()
+		seeds, _ := playoffSeeds(n)
+		bracket, err := GenerateSingleElimination(uuid.New(), seeds)
+		require.NoError(t, err)
+		return bracket
+	}
+
+	t.Run("self-feeding game rejected", func(t *testing.T) {
+		bracket := generated(t, 4)
+		final, ok := gameAt(bracket, 2, 1)
+		require.True(t, ok)
+		for i := range bracket {
+			if bracket[i].ID == final.ID {
+				bracket[i].PrevAID = &bracket[i].ID
+				bracket[i].PrevAOutcome = GameFeedWinner
+			}
+		}
+		require.Error(t, ValidateBracket(bracket))
+	})
+
+	t.Run("disconnected games rejected", func(t *testing.T) {
+		bracket := generated(t, 4)
+		cycleA := testGameWithID(uuid.New(), 1, 90)
+		cycleB := testGameWithID(uuid.New(), 2, 90)
+		slot := GameSlotA
+		cycleA.NextGameID, cycleA.NextGameSlot = &cycleB.ID, &slot
+		cycleB.PrevAID, cycleB.PrevAOutcome = &cycleA.ID, GameFeedWinner
+		bracket = append(bracket, cycleA, cycleB)
+		require.Error(t, ValidateBracket(bracket))
+	})
+
+	t.Run("wrong feeder round rejected", func(t *testing.T) {
+		bracket := generated(t, 8)
+		final, ok := gameAt(bracket, 3, 1)
+		require.True(t, ok)
+		roundOne, ok := gameAt(bracket, 1, 1)
+		require.True(t, ok)
+		slot := GameSlotA
+		for i := range bracket {
+			if bracket[i].ID == roundOne.ID {
+				bracket[i].NextGameID, bracket[i].NextGameSlot = &final.ID, &slot
+			}
+			if bracket[i].ID == final.ID {
+				bracket[i].PrevAID = &roundOne.ID
+				bracket[i].PrevAOutcome = GameFeedWinner
+			}
+		}
+		require.Error(t, ValidateBracket(bracket))
+	})
+
+	t.Run("third-place round mismatch rejected", func(t *testing.T) {
+		bracket := generated(t, 8)
+		for i := range bracket {
+			if thirdPlaceGame(bracket[i]) {
+				bracket[i].Round++
+			}
+		}
+		require.Error(t, ValidateBracket(bracket))
+	})
+
+	t.Run("generated fixtures still pass", func(t *testing.T) {
+		for n := 3; n <= 16; n++ {
+			require.NoError(t, ValidateBracket(generated(t, n)), "N=%d", n)
+		}
+	})
+}
+
+func testGameWithID(id uuid.UUID, round, seq int) Game {
+	return Game{
+		ID:      id,
+		EventID: uuid.New(),
+		GameNo:  1,
+		Phase:   GamePhasePlayoff,
+		Round:   round,
+		Seq:     seq,
+		Status:  GameStatusScheduled,
+		SideA:   Side{},
+		SideB:   Side{},
+		Version: 1,
+	}
 }
 
 // bracketShape renders a bracket using (round, seq) positions instead of game

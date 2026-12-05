@@ -34,8 +34,10 @@ type gameDynamo struct {
 	Status            string
 	SideATeamID       *string
 	SideAIsBye        bool
+	SideASource       *string `dynamodbav:",omitempty"`
 	SideBTeamID       *string
 	SideBIsBye        bool
+	SideBSource       *string `dynamodbav:",omitempty"`
 	ScoreA            *int
 	ScoreB            *int
 	ForfeitSide       *string
@@ -75,8 +77,10 @@ func newGameDynamo(game games.Game) gameDynamo {
 		Status:            string(game.Status),
 		SideATeamID:       uuidPtrToStringPtr(game.SideA.TeamID),
 		SideAIsBye:        game.SideA.IsBye,
+		SideASource:       uuidPtrToStringPtr(game.SideA.AdvancedFrom),
 		SideBTeamID:       uuidPtrToStringPtr(game.SideB.TeamID),
 		SideBIsBye:        game.SideB.IsBye,
+		SideBSource:       uuidPtrToStringPtr(game.SideB.AdvancedFrom),
 		ScoreA:            game.ScoreA,
 		ScoreB:            game.ScoreB,
 		ForfeitSide:       slotPtrToStringPtr(game.ForfeitSide),
@@ -163,6 +167,14 @@ func gameFromGameDynamo(item gameDynamo) (games.Game, error) {
 	if err != nil {
 		return games.Game{}, err
 	}
+	sideASource, err := stringPtrToUUIDPtr(item.SideASource)
+	if err != nil {
+		return games.Game{}, err
+	}
+	sideBSource, err := stringPtrToUUIDPtr(item.SideBSource)
+	if err != nil {
+		return games.Game{}, err
+	}
 	nextGameID, err := stringPtrToUUIDPtr(item.NextGameID)
 	if err != nil {
 		return games.Game{}, err
@@ -188,8 +200,8 @@ func gameFromGameDynamo(item gameDynamo) (games.Game, error) {
 		Round:             item.Round,
 		Seq:               item.Seq,
 		Status:            games.GameStatus(item.Status),
-		SideA:             games.Side{TeamID: sideATeamID, IsBye: item.SideAIsBye},
-		SideB:             games.Side{TeamID: sideBTeamID, IsBye: item.SideBIsBye},
+		SideA:             games.Side{TeamID: sideATeamID, IsBye: item.SideAIsBye, AdvancedFrom: sideASource},
+		SideB:             games.Side{TeamID: sideBTeamID, IsBye: item.SideBIsBye, AdvancedFrom: sideBSource},
 		ScoreA:            item.ScoreA,
 		ScoreB:            item.ScoreB,
 		ForfeitSide:       stringPtrToSlotPtr(item.ForfeitSide),
@@ -320,6 +332,53 @@ func eventScheduleCondition(expectedVersion int) expression.ConditionBuilder {
 	return expression.Name("Version").Equal(expression.Value(expectedVersion)).
 		And(expression.Name("Status").AttributeNotExists().
 			Or(expression.Name("Status").NotEqual(expression.Value(string(events.EventStatusFinalized)))))
+}
+
+// qualifyingUnlockedCondition is the permanent qualifying-field marker guard:
+// PlayoffGeneration is set by the first bracket generation and never cleared.
+func qualifyingUnlockedCondition() expression.ConditionBuilder {
+	return expression.Name("PlayoffGeneration").AttributeNotExists()
+}
+
+// scheduleConditionForPhase adds the playoff marker to the schedule guard only
+// for a QUALIFYING write. PLAYOFF rows keep working after generation so admins
+// can still override sides, times, and notes.
+func scheduleConditionForPhase(expectedVersion int, phase games.GamePhase) expression.ConditionBuilder {
+	cond := eventScheduleCondition(expectedVersion)
+	if phase == games.GamePhaseQualifying {
+		cond = cond.And(qualifyingUnlockedCondition())
+	}
+	return cond
+}
+
+// playoffMarkerSet reports whether the event has generated at least one
+// bracket. It is used only to classify a failed condition after the atomic
+// write already refused; the write itself remains the authority.
+func (d *DB) playoffMarkerSet(ctx context.Context, eventID uuid.UUID) bool {
+	event, err := d.GetEvent(ctx, eventID)
+	if err != nil {
+		return false
+	}
+	return event.PlayoffGeneration > 0
+}
+
+// qualifyingConflict maps a failed EVENT-item condition to the qualifying
+// lock when the marker is present, otherwise to the caller's fallback.
+func (d *DB) qualifyingConflict(ctx context.Context, eventID uuid.UUID, cause error, fallback error) error {
+	if d.playoffMarkerSet(ctx, eventID) {
+		return games.NewQualifyingLockedError(fmt.Sprintf("Event %q qualifying field is locked by a playoff bracket", eventID), cause)
+	}
+	return fallback
+}
+
+// scheduleWriteConflict classifies a failed schedule-guard condition. Only a
+// QUALIFYING write carries the playoff marker in its condition, so a PLAYOFF
+// row's failure can only be a stale version or a finalize.
+func (d *DB) scheduleWriteConflict(ctx context.Context, eventID uuid.UUID, phase games.GamePhase, cause error, fallback error) error {
+	if phase == games.GamePhaseQualifying {
+		return d.qualifyingConflict(ctx, eventID, cause, fallback)
+	}
+	return fallback
 }
 
 func (d *DB) conditionCheckEventSchedule(eventID uuid.UUID, expectedVersion int) types.TransactWriteItem {
@@ -565,6 +624,33 @@ func (d *DB) BeginScheduleWrite(ctx context.Context, eventID uuid.UUID, expected
 	defer cancel()
 
 	update := "SET ScheduleGeneration = if_not_exists(ScheduleGeneration, :zero) + :one, Version = Version + :one"
+	item := d.eventScheduleUpdate(eventID, scheduleConditionForPhase(expectedVersion, games.GamePhaseQualifying), update, map[string]types.AttributeValue{
+		":zero": &types.AttributeValueMemberN{Value: "0"},
+		":one":  &types.AttributeValueMemberN{Value: "1"},
+	})
+
+	if err := d.writeGameTransaction(ctx, []types.TransactWriteItem{item}); err != nil {
+		var canceled *types.TransactionCanceledException
+		if errors.As(err, &canceled) {
+			return 0, d.qualifyingConflict(ctx, eventID, err,
+				games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
+		}
+		return 0, err
+	}
+	return expectedVersion + 1, nil
+}
+
+// BeginPlayoffWrite is the epoch grant for generating a bracket. It marks the
+// event as having a playoff generation (permanently locking qualifying writes)
+// and bumps the schedule epoch in the same atomic event update. A ConditionCheck
+// and an Update cannot share an item in one transaction, so the update carries
+// the same {Version CAS, not FINALIZED} condition instead.
+func (d *DB) BeginPlayoffWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	update := "SET PlayoffGeneration = if_not_exists(PlayoffGeneration, :zero) + :one, " +
+		"Version = Version + :one, ScheduleGeneration = if_not_exists(ScheduleGeneration, :zero) + :one"
 	item := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedVersion), update, map[string]types.AttributeValue{
 		":zero": &types.AttributeValueMemberN{Value: "0"},
 		":one":  &types.AttributeValueMemberN{Value: "1"},
@@ -625,7 +711,7 @@ func (d *DB) CreateScheduledGame(ctx context.Context, eventID uuid.UUID, expecte
 		return games.NewFailedToTranslateToDBModelError("Failed to convert Game to gameDynamo", err)
 	}
 
-	condition := eventScheduleCondition(expectedVersion).
+	condition := scheduleConditionForPhase(expectedVersion, game.Phase).
 		And(expression.Name("LastGameNo").AttributeNotExists().
 			Or(expression.Name("LastGameNo").LessThan(expression.Value(game.GameNo))))
 	update := "SET ScheduleGeneration = if_not_exists(ScheduleGeneration, :zero) + :one, Version = Version + :one, LastGameNo = :gameNo"
@@ -653,7 +739,8 @@ func (d *DB) CreateScheduledGame(ctx context.Context, eventID uuid.UUID, expecte
 		if errors.As(err, &canceled) {
 			reasons := canceled.CancellationReasons
 			if cancellationFailed(reasons, 0) {
-				return games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err)
+				return d.scheduleWriteConflict(ctx, eventID, game.Phase, err,
+					games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
 			}
 			return games.NewSlotOccupiedError(fmt.Sprintf("Game slot round %d seq %d is already occupied", game.Round, game.Seq), err)
 		}
@@ -675,7 +762,7 @@ func (d *DB) DeleteScheduledGame(ctx context.Context, eventID uuid.UUID, expecte
 	}
 
 	update := "SET ScheduleGeneration = if_not_exists(ScheduleGeneration, :zero) + :one, Version = Version + :one"
-	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedVersion), update, map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(eventID, scheduleConditionForPhase(expectedVersion, game.Phase), update, map[string]types.AttributeValue{
 		":zero": &types.AttributeValueMemberN{Value: "0"},
 		":one":  &types.AttributeValueMemberN{Value: "1"},
 	})
@@ -699,7 +786,8 @@ func (d *DB) DeleteScheduledGame(ctx context.Context, eventID uuid.UUID, expecte
 		if errors.As(err, &canceled) {
 			reasons := canceled.CancellationReasons
 			if cancellationFailed(reasons, 0) {
-				return games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err)
+				return d.scheduleWriteConflict(ctx, eventID, game.Phase, err,
+					games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
 			}
 			return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently (a result may have landed)", game.GameNo), err)
 		}
@@ -726,7 +814,7 @@ func (d *DB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, e
 	}
 
 	update := "SET ScheduleGeneration = if_not_exists(ScheduleGeneration, :zero) + :one, Version = Version + :one"
-	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedVersion), update, map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(eventID, scheduleConditionForPhase(expectedVersion, stored.Phase), update, map[string]types.AttributeValue{
 		":zero": &types.AttributeValueMemberN{Value: "0"},
 		":one":  &types.AttributeValueMemberN{Value: "1"},
 	})
@@ -776,7 +864,8 @@ func (d *DB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, e
 		if errors.As(err, &canceled) {
 			reasons := canceled.CancellationReasons
 			if cancellationFailed(reasons, 0) {
-				return games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err)
+				return d.scheduleWriteConflict(ctx, eventID, stored.Phase, err,
+					games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
 			}
 			if cancellationFailed(reasons, putIndex) {
 				if moving {
@@ -906,7 +995,8 @@ func (d *DB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, g
 			return games.NewFailedToTranslateToDBModelError("Failed to convert target Game to gameDynamo", err)
 		}
 		targetExpr := exprMustBuild(expression.NewBuilder().
-			WithCondition(existingEntityVersionConditional(target.Version)))
+			WithCondition(existingEntityVersionConditional(target.Version).
+				And(expression.Name("GameNo").Equal(expression.Value(target.GameNo)))))
 		transactItems = append(transactItems, types.TransactWriteItem{
 			Put: &types.Put{
 				TableName:                 aws.String(d.tableName),
@@ -965,9 +1055,12 @@ func (d *DB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game game
 	// structural. Result writes do not need to CAS on the event Version
 	// themselves: two simultaneous results may both succeed, but each bumps
 	// the event and therefore invalidates any in-flight finalize.
+	// The qualifying marker guard rides the same condition: once a playoff
+	// bracket exists every qualifying write is structurally refused.
 	eventCondition := expression.Name("PK").AttributeExists().
 		And(expression.Name("Status").AttributeNotExists().
-			Or(expression.Name("Status").NotEqual(expression.Value(string(events.EventStatusFinalized)))))
+			Or(expression.Name("Status").NotEqual(expression.Value(string(events.EventStatusFinalized))))).
+		And(qualifyingUnlockedCondition())
 	eventItem := d.eventScheduleUpdate(eventID, eventCondition, "SET Version = Version + :one", map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
@@ -1001,10 +1094,11 @@ func (d *DB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game game
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
-			// Index 0 is the event precondition (FINALIZED); index 1 is the
-			// game version condition.
+			// Index 0 is the event precondition (FINALIZED or the qualifying
+			// playoff marker); index 1 is the game version condition.
 			if cancellationFailed(reasons, 0) {
-				return games.NewEventFinalizedError(fmt.Sprintf("Event %q is FINALIZED", eventID), err)
+				return d.qualifyingConflict(ctx, eventID, err,
+					games.NewEventFinalizedError(fmt.Sprintf("Event %q is FINALIZED", eventID), err))
 			}
 			if cancellationFailed(reasons, 1) {
 				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently", game.GameNo), err)

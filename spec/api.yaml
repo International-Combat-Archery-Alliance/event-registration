@@ -1892,6 +1892,13 @@ components:
         isBye:
           type: boolean
           example: false
+        advancedFromGameId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: The feeder game that auto-filled this side, if any.
+          example: 00000000-0000-0000-0000-000000000000
     GameSideInput:
       type: object
       properties:
@@ -2156,7 +2163,7 @@ components:
           type: integer
           minimum: 3
           maximum: 16
-          description: Number of qualified teams to seed; defaults to every non-DNS team. Must not exceed the available qualified field.
+          description: Number of qualified teams to seed, between 3 and 16. Defaults to every non-DNS team, but a field larger than 16 requires an explicit value. Must not exceed the available qualified field.
           example: 8
     PlayoffPlacement:
       type: object

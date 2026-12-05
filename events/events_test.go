@@ -258,6 +258,34 @@ func TestUpdateEvent(t *testing.T) {
 		assert.Equal(t, 60, capturedEvent.NumTotalPlayers)
 	})
 
+	t.Run("playoff generation marker is server state", func(t *testing.T) {
+		existingEvent := Event{
+			ID:                eventID,
+			Version:           1,
+			Name:              "Original Event",
+			PlayoffGeneration: 3,
+		}
+
+		var capturedEvent Event
+		repo := &mockRepository{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (Event, error) {
+				return existingEvent, nil
+			},
+			UpdateEventFunc: func(ctx context.Context, event Event) error {
+				capturedEvent = event
+				return nil
+			},
+		}
+
+		// A PATCH body cannot clear the marker: once a bracket was generated
+		// the qualifying field stays locked forever.
+		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "Updated Event"})
+
+		assert.NoError(t, err)
+		assert.Equal(t, 3, result.PlayoffGeneration)
+		assert.Equal(t, 3, capturedEvent.PlayoffGeneration)
+	})
+
 	t.Run("champion is server state", func(t *testing.T) {
 		champion := uuid.New()
 		existingEvent := Event{

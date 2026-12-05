@@ -42,6 +42,7 @@ func TestPlayoffsGenerateHappyPath(t *testing.T) {
 	var reserved int
 	var created []games.Game
 	deleteCalled := false
+	playoffGranted, scheduleGranted := false, false
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
@@ -55,6 +56,14 @@ func TestPlayoffsGenerateHappyPath(t *testing.T) {
 		DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
 			deleteCalled = true
 			return nil
+		},
+		BeginPlayoffWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
+			playoffGranted = true
+			return expectedVersion + 1, nil
+		},
+		BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
+			scheduleGranted = true
+			return expectedVersion + 1, nil
 		},
 		ReserveGameNumbersFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error) {
 			reserved = lastGameNo
@@ -86,6 +95,8 @@ func TestPlayoffsGenerateHappyPath(t *testing.T) {
 	}
 
 	assert.False(t, deleteCalled, "no playoff rows existed to sweep")
+	assert.True(t, playoffGranted, "bracket generation takes the playoff epoch")
+	assert.False(t, scheduleGranted, "a bracket generation must not take a qualifying schedule epoch")
 	require.Len(t, created, 4)
 	assert.Equal(t, 6, reserved, "the high-water mark moves past every minted number")
 	for i, g := range created {
@@ -214,6 +225,73 @@ func TestPlayoffsGenerateRejections(t *testing.T) {
 			t.Fatalf("unexpected response type: %T", resp)
 		}
 	})
+}
+
+func TestPlayoffsGenerateRefusesUnresolvedQualifying(t *testing.T) {
+	eventID := uuid.New()
+	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	pending := scheduledGame(eventID, 1, 1, 1, teamIDs[0], teamIDs[1])
+
+	mock := &mockDB{
+		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+		},
+		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, teamIDs), nil
+		},
+		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+			return []games.Game{pending}, nil
+		},
+		GetTeamFunc: testTeamNames(),
+	}
+
+	resp, err := gamesTestAPI(mock).PostEventsV1EventIdPlayoffsGenerate(gamesCtx(),
+		PostEventsV1EventIdPlayoffsGenerateRequestObject{EventId: eventID, Body: &PlayoffGenerateRequest{Type: SINGLEELIMINATION}})
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case PostEventsV1EventIdPlayoffsGenerate409JSONResponse:
+		assert.Equal(t, Conflict, r.Code)
+		assert.Contains(t, r.Message, "Resolve all qualifying games")
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
+}
+
+func TestPlayoffsGenerateRequiresNumTeamsOverSixteen(t *testing.T) {
+	eventID := uuid.New()
+	teamIDs := make([]uuid.UUID, 17)
+	for i := range teamIDs {
+		teamIDs[i] = uuid.New()
+	}
+	// Give every team a counted qualifying game so none is DNS.
+	var qualifying []games.Game
+	for i := 0; i < 16; i++ {
+		qualifying = append(qualifying, completedQualifyingGame(eventID, i+1, 1, i+1, teamIDs[i], teamIDs[16], 10, 5))
+	}
+
+	mock := &mockDB{
+		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+		},
+		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, teamIDs), nil
+		},
+		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+			return qualifying, nil
+		},
+		GetTeamFunc: testTeamNames(),
+	}
+
+	resp, err := gamesTestAPI(mock).PostEventsV1EventIdPlayoffsGenerate(gamesCtx(),
+		PostEventsV1EventIdPlayoffsGenerateRequestObject{EventId: eventID, Body: &PlayoffGenerateRequest{Type: SINGLEELIMINATION}})
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case PostEventsV1EventIdPlayoffsGenerate409JSONResponse:
+		assert.Equal(t, Conflict, r.Code)
+		assert.Contains(t, r.Message, "specify numTeams")
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
 }
 
 func TestQualifyingWriteLockedByBracket(t *testing.T) {
@@ -428,7 +506,152 @@ func TestPlayoffResultInProgressHasNoAdvancement(t *testing.T) {
 	assert.Empty(t, call.advances)
 	assert.Nil(t, call.champion.Set)
 	assert.False(t, call.champion.Clear)
-	assert.False(t, listed, "an in-progress game needs no downstream read")
+	// The handler reads the bracket to discover (and retract) any slot this
+	// game previously auto-filled; an in-progress game itself never advances.
+	assert.True(t, listed)
+}
+
+// apiAdvancingFixture builds a four-team bracket whose first semifinal has
+// already advanced its winner and loser into the final and third-place game,
+// with provenance recorded on both target sides.
+func apiAdvancingFixture(t *testing.T, eventID uuid.UUID) (bracket []games.Game, semi games.Game, seeds []uuid.UUID) {
+	t.Helper()
+	bracket, seeds = fourTeamBracket(t, eventID)
+	semi = playoffGameAt(t, bracket, 1, 1)
+	winner := *semi.SideA.TeamID
+	loser := *semi.SideB.TeamID
+	semi.Status = games.GameStatusCompleted
+	semi.ScoreA, semi.ScoreB = ptrInt(10), ptrInt(4)
+	semi.Version = 2
+
+	for i := range bracket {
+		switch bracket[i].ID {
+		case *semi.NextGameID:
+			bracket[i].SideA = games.Side{TeamID: &winner, AdvancedFrom: &semi.ID}
+		case *semi.LoserNextGameID:
+			bracket[i].SideA = games.Side{TeamID: &loser, AdvancedFrom: &semi.ID}
+		}
+	}
+	return bracket, semi, seeds
+}
+
+func TestPlayoffResultCorrectionAndRetraction(t *testing.T) {
+	eventID := uuid.New()
+
+	t.Run("a corrected result refills the downstream slots", func(t *testing.T) {
+		bracket, semi, _ := apiAdvancingFixture(t, eventID)
+		winner, loser := *semi.SideA.TeamID, *semi.SideB.TeamID
+
+		var call advancingCall
+		mock := &mockDB{
+			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
+				return semi, nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+				return bracket, nil
+			},
+			GetTeamFunc: testTeamNames(),
+		}
+		captureAdvancing(mock, &call)
+
+		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoResultRequestObject{
+				EventId: eventID,
+				GameNo:  semi.GameNo,
+				Body:    &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(4), ScoreB: ptrInt(10), Version: semi.Version},
+			})
+		require.NoError(t, err)
+		switch resp.(type) {
+		case PutEventsV1EventIdGamesGameNoResult200JSONResponse:
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+
+		require.Len(t, call.advances, 2)
+		assert.Equal(t, *semi.NextGameID, call.advances[0].TargetID)
+		assert.Equal(t, loser, call.advances[0].TeamID, "the corrected winner fills the final")
+		require.NotNil(t, call.advances[0].Target.SideA.TeamID)
+		assert.Equal(t, loser, *call.advances[0].Target.SideA.TeamID)
+		require.NotNil(t, call.advances[0].Target.SideA.AdvancedFrom)
+		assert.Equal(t, semi.ID, *call.advances[0].Target.SideA.AdvancedFrom)
+
+		assert.Equal(t, *semi.LoserNextGameID, call.advances[1].TargetID)
+		assert.Equal(t, winner, call.advances[1].TeamID, "the corrected loser fills the third-place game")
+	})
+
+	t.Run("retracting a result clears the downstream slots", func(t *testing.T) {
+		bracket, semi, _ := apiAdvancingFixture(t, eventID)
+
+		var call advancingCall
+		mock := &mockDB{
+			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
+				return semi, nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+				return bracket, nil
+			},
+			GetTeamFunc: testTeamNames(),
+		}
+		captureAdvancing(mock, &call)
+
+		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoResultRequestObject{
+				EventId: eventID,
+				GameNo:  semi.GameNo,
+				Body:    &GameResultRequest{Status: SCHEDULED, Version: semi.Version},
+			})
+		require.NoError(t, err)
+		switch resp.(type) {
+		case PutEventsV1EventIdGamesGameNoResult200JSONResponse:
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+
+		require.Len(t, call.advances, 2)
+		for _, advance := range call.advances {
+			assert.Equal(t, uuid.Nil, advance.TeamID, "a clear carries no advancing team")
+			assert.Nil(t, advance.Target.SideA.TeamID)
+			assert.Nil(t, advance.Target.SideA.AdvancedFrom)
+		}
+	})
+
+	t.Run("an admin override survives a correction", func(t *testing.T) {
+		bracket, semi, _ := apiAdvancingFixture(t, eventID)
+		adminTeam := uuid.New()
+		for i := range bracket {
+			if bracket[i].ID == *semi.NextGameID {
+				bracket[i].SideA = games.Side{TeamID: &adminTeam}
+			}
+		}
+
+		var call advancingCall
+		mock := &mockDB{
+			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
+				return semi, nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+				return bracket, nil
+			},
+			GetTeamFunc: testTeamNames(),
+		}
+		captureAdvancing(mock, &call)
+
+		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoResultRequestObject{
+				EventId: eventID,
+				GameNo:  semi.GameNo,
+				Body:    &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(4), ScoreB: ptrInt(10), Version: semi.Version},
+			})
+		require.NoError(t, err)
+		switch resp.(type) {
+		case PutEventsV1EventIdGamesGameNoResult200JSONResponse:
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+
+		require.Len(t, call.advances, 1, "only the third-place slot is this game's own fill")
+		assert.Equal(t, *semi.LoserNextGameID, call.advances[0].TargetID)
+	})
 }
 
 func TestPlayoffFinalChampionSetAndClear(t *testing.T) {
@@ -663,6 +886,40 @@ func TestGetBracketResolved(t *testing.T) {
 		assert.NotNil(t, semi.NextGameSlot)
 		assert.NotNil(t, semi.LoserNextGameId)
 		assert.NotNil(t, semi.LoserNextGameSlot)
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
+}
+
+func TestGetBracketPlacementDerivationFailureIsNot500(t *testing.T) {
+	eventID := uuid.New()
+	bracket, seeds := resolvedFourTeamBracket(t, eventID)
+	// Drop a bracket team from the qualifying list: the bracket is resolved
+	// but placement cannot be derived, which must not fail the public read.
+	qualifying := []games.Game{
+		completedQualifyingGame(eventID, 1, 1, 1, seeds[0], seeds[1], 10, 5),
+	}
+	all := append(append([]games.Game{}, bracket...), qualifying...)
+
+	mock := &mockDB{
+		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+		},
+		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+			return all, nil
+		},
+		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, seeds[:3]), nil
+		},
+		GetTeamFunc: testTeamNames(),
+	}
+
+	resp, err := gamesTestAPI(mock).GetEventsV1EventIdBracket(gamesCtx(), GetEventsV1EventIdBracketRequestObject{EventId: eventID})
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case GetEventsV1EventIdBracket200JSONResponse:
+		assert.Len(t, r.Games, 4)
+		assert.Empty(t, r.Placement, "an undeliverable placement is served empty, not as a 500")
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}

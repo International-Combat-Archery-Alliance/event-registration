@@ -10,6 +10,7 @@ import (
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
+	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -77,6 +78,16 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
 
+	// Seeding reads the standings, which are only final once every
+	// qualifying game is played: generating earlier would bake in a seed
+	// order that a later result can still change.
+	if qualifyingUnresolved(existing) {
+		return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
+			Code:    Conflict,
+			Message: "Resolve all qualifying games before generating the playoff bracket",
+		}, nil
+	}
+
 	// A recorded or live playoff game is authoritative: replacing the bracket
 	// would orphan the result. CANCELLED and BYE rows are not results and are
 	// swept by the generation below.
@@ -95,6 +106,16 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	seeds := make([]uuid.UUID, len(ranked))
 	for i, team := range ranked {
 		seeds[i] = team.TeamID
+	}
+
+	// A single-elimination field is capped at 16: if the omitted-default
+	// field is larger, the admin must choose which teams make the bracket
+	// rather than have the generator silently pick the top 16.
+	if request.Body.NumTeams == nil && len(seeds) > maxPlayoffTeams {
+		return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
+			Code:    Conflict,
+			Message: fmt.Sprintf("More than %d teams qualified; specify numTeams between %d and %d", maxPlayoffTeams, minPlayoffTeams, maxPlayoffTeams),
+		}, nil
 	}
 
 	if request.Body.NumTeams != nil {
@@ -124,6 +145,18 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	if err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
+	// The generator is unit-tested, but validate its output before storage:
+	// a malformed graph would poison every later result and bracket read.
+	if err := games.ValidateBracket(bracket); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Generated an invalid playoff bracket", "error", err)
+
+		return PostEventsV1EventIdPlayoffsGenerate500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to generate playoff bracket",
+		}, nil
+	}
 
 	next := nextGameNo(event.LastGameNo, existing)
 	if next+len(bracket)-1 > 9999 {
@@ -137,7 +170,7 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	}
 	lastGameNo := next + len(bracket) - 1
 
-	epoch, err := a.db.BeginScheduleWrite(ctx, event.ID, event.Version)
+	epoch, err := a.db.BeginPlayoffWrite(ctx, event.ID, event.Version)
 	if err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
@@ -242,10 +275,30 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 		}
 	}
 
+	participations, err := a.db.ListParticipationsForEvent(ctx, request.EventId)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch participations for bracket", "error", err)
+
+		return GetEventsV1EventIdBracket500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to get bracket",
+		}, nil
+	}
+
+	// Every team this response can mention in one union: bracket participants
+	// plus every qualifying participant. Names are fetched exactly once.
+	teamIDs := teamIDsInGames(playoff)
+	for _, p := range participations {
+		teamIDs = appendUniqueUUID(teamIDs, p.TeamID)
+	}
+	names := a.teamNames(ctx, teamIDs)
+
 	placement := make([]PlayoffPlacement, 0)
 	var ranked []games.RankedTeam
-	if len(playoff) > 0 && allPlayoffResolved(playoff) {
-		ranked, err = a.rankedQualifying(ctx, event, stored)
+	if len(playoff) > 0 && games.BracketResolved(playoff) {
+		ranked, err = computeRankedQualifying(event, stored, participations, names)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -258,23 +311,15 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 		}
 		places, err := games.ComputePlacement(playoff, ranked)
 		if err != nil {
+			// A structurally valid bracket whose placement cannot be derived
+			// is a domain condition, not an outage: serve the bracket with an
+			// empty placement instead of failing the public read.
 			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
 			logger.Error("Failed to compute bracket placement", "error", err)
-
-			return GetEventsV1EventIdBracket500JSONResponse{
-				Code:    InternalError,
-				Message: "Failed to get bracket",
-			}, nil
+		} else {
+			placement = playoffPlacements(places, ranked, names)
 		}
-		placement = a.playoffPlacements(ctx, places, ranked)
 	}
-
-	teamIDs := teamIDsInGames(playoff)
-	for _, p := range placement {
-		teamIDs = appendUniqueUUID(teamIDs, p.TeamId)
-	}
-	names := a.teamNames(ctx, teamIDs)
 
 	respGames := make([]Game, 0, len(playoff))
 	for _, g := range playoff {
@@ -301,26 +346,30 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 
 // rankedQualifying derives the same standings order the public standings
 // endpoint exposes and drops DNS rows, so playoff seeding and placement share
-// one authority.
+// one authority. Names are cosmetic for standings, so the seeding path may
+// pass nil and let the caller fetch them once for its response.
 func (a *API) rankedQualifying(ctx context.Context, event events.Event, allGames []games.Game) ([]games.RankedTeam, error) {
+	participations, err := a.db.ListParticipationsForEvent(ctx, event.ID)
+	if err != nil {
+		return nil, err
+	}
+	return computeRankedQualifying(event, allGames, participations, nil)
+}
+
+// computeRankedQualifying is the pure authority shared by generation and the
+// bracket read: it takes the participation list the caller already fetched and
+// the team-name join it already built.
+func computeRankedQualifying(event events.Event, allGames []games.Game, participations []teams.Participation, names map[string]string) ([]games.RankedTeam, error) {
 	order, err := tiebreakOrderForEvent(event)
 	if err != nil {
 		return nil, err
 	}
 
-	participations, err := a.db.ListParticipationsForEvent(ctx, event.ID)
-	if err != nil {
-		return nil, err
-	}
-
 	standingTeams := make([]games.StandingTeam, 0, len(participations))
-	participantIDs := make([]uuid.UUID, 0, len(participations))
 	for _, p := range participations {
 		standingTeams = append(standingTeams, games.StandingTeam{TeamID: p.TeamID, Status: p.Status})
-		participantIDs = append(participantIDs, p.TeamID)
 	}
 
-	names := a.teamNames(ctx, participantIDs)
 	standings := games.ComputeStandings(allGames, standingTeams, names, order)
 
 	ranked := make([]games.RankedTeam, 0, len(standings))
@@ -336,17 +385,11 @@ func (a *API) rankedQualifying(ctx context.Context, event events.Event, allGames
 	return ranked, nil
 }
 
-func (a *API) playoffPlacements(ctx context.Context, places []games.TeamPlacement, ranked []games.RankedTeam) []PlayoffPlacement {
+func playoffPlacements(places []games.TeamPlacement, ranked []games.RankedTeam, names map[string]string) []PlayoffPlacement {
 	rankByTeam := make(map[uuid.UUID]int, len(ranked))
 	for _, team := range ranked {
 		rankByTeam[team.TeamID] = team.QualifyingRank
 	}
-
-	ids := make([]uuid.UUID, 0, len(places))
-	for _, p := range places {
-		ids = append(ids, p.TeamID)
-	}
-	names := a.teamNames(ctx, ids)
 
 	out := make([]PlayoffPlacement, 0, len(places))
 	for _, p := range places {
@@ -399,6 +442,22 @@ func playoffHasResult(stored []games.Game) bool {
 	return false
 }
 
+// qualifyingUnresolved reports whether any qualifying game is still pending.
+// Seeding must wait: an IN_PROGRESS or SCHEDULED result would change the
+// standings the bracket was derived from.
+func qualifyingUnresolved(stored []games.Game) bool {
+	for _, g := range stored {
+		if g.Phase != games.GamePhaseQualifying {
+			continue
+		}
+		switch g.Status {
+		case games.GameStatusScheduled, games.GameStatusInProgress:
+			return true
+		}
+	}
+	return false
+}
+
 func playoffGameNumbers(stored []games.Game) []int {
 	var out []int
 	for _, g := range stored {
@@ -409,63 +468,48 @@ func playoffGameNumbers(stored []games.Game) []int {
 	return out
 }
 
-func allPlayoffResolved(playoff []games.Game) bool {
-	for _, g := range playoff {
-		switch g.Status {
-		case games.GameStatusCompleted, games.GameStatusForfeit,
-			games.GameStatusDoubleForfeit, games.GameStatusBye:
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// playoffAdvancements turns a resolved playoff result into the slot fills the
-// storage layer applies in the same transaction. A destination slot already
-// held by a real team is left alone: an admin override (or an identical fill
-// that already landed) is authoritative per RFC-0003 §5. IN_PROGRESS and other
-// non-resolving statuses produce no fills.
+// playoffAdvancements turns a playoff result into the downstream slot
+// mutations the storage layer applies in the same transaction. The domain
+// helper owns provenance: a corrected result overwrites only this game's own
+// auto-fill, a retraction clears only this game's own auto-fill, and an admin
+// override is never touched. For a clear change the Advancement keeps a zero
+// TeamID; Target carries the desired (empty) side, and that is authoritative.
 func (a *API) playoffAdvancements(ctx context.Context, updated games.Game) ([]games.ResultAdvancement, games.ChampionChange, error) {
-	fills := games.Advancements(updated)
+	stored, err := a.db.ListGamesForEvent(ctx, updated.EventID)
+	if err != nil {
+		return nil, games.ChampionChange{}, err
+	}
+	byID := make(map[uuid.UUID]games.Game, len(stored))
+	for _, g := range stored {
+		byID[g.ID] = g
+	}
 
-	var advances []games.ResultAdvancement
-	if len(fills) > 0 {
-		stored, err := a.db.ListGamesForEvent(ctx, updated.EventID)
-		if err != nil {
-			return nil, games.ChampionChange{}, err
+	changes := games.ResolveSlotChanges(stored, updated)
+	advances := make([]games.ResultAdvancement, 0, len(changes))
+	for _, change := range changes {
+		target, ok := byID[change.TargetID]
+		if !ok {
+			return nil, games.ChampionChange{}, fmt.Errorf("playoff advancement target %s not found", change.TargetID)
 		}
-		byID := make(map[uuid.UUID]games.Game, len(stored))
-		for _, g := range stored {
-			byID[g.ID] = g
+
+		switch change.Slot {
+		case games.GameSlotA:
+			target.SideA = targetSide(updated.ID, change.TeamID)
+		case games.GameSlotB:
+			target.SideB = targetSide(updated.ID, change.TeamID)
+		default:
+			return nil, games.ChampionChange{}, fmt.Errorf("invalid playoff advancement slot %q", change.Slot)
 		}
 
-		for _, fill := range fills {
-			target, ok := byID[fill.TargetID]
-			if !ok {
-				return nil, games.ChampionChange{}, fmt.Errorf("playoff advancement target %s not found", fill.TargetID)
-			}
-			side := sideForSlot(target, fill.Slot)
-			if side.Real() || side.IsBye {
-				continue
-			}
-
-			teamID := fill.TeamID
-			switch fill.Slot {
-			case games.GameSlotA:
-				target.SideA = games.Side{TeamID: &teamID}
-			case games.GameSlotB:
-				target.SideB = games.Side{TeamID: &teamID}
-			default:
-				return nil, games.ChampionChange{}, fmt.Errorf("invalid playoff advancement slot %q", fill.Slot)
-			}
-
-			advances = append(advances, games.ResultAdvancement{
-				Advancement:   fill,
-				Target:        target,
-				TargetVersion: target.Version,
-			})
+		advancement := games.Advancement{TargetID: change.TargetID, Slot: change.Slot}
+		if change.TeamID != nil {
+			advancement.TeamID = *change.TeamID
 		}
+		advances = append(advances, games.ResultAdvancement{
+			Advancement:   advancement,
+			Target:        target,
+			TargetVersion: target.Version,
+		})
 	}
 
 	var champion games.ChampionChange
@@ -483,15 +527,14 @@ func (a *API) playoffAdvancements(ctx context.Context, updated games.Game) ([]ga
 	return advances, champion, nil
 }
 
-func sideForSlot(g games.Game, slot games.GameSlot) games.Side {
-	switch slot {
-	case games.GameSlotA:
-		return g.SideA
-	case games.GameSlotB:
-		return g.SideB
-	default:
+// targetSide builds the side state for a slot change: a fill records the
+// feeder as provenance, a clear empties the side.
+func targetSide(feederID uuid.UUID, teamID *uuid.UUID) games.Side {
+	if teamID == nil {
 		return games.Side{}
 	}
+	feeder := feederID
+	return games.Side{TeamID: teamID, AdvancedFrom: &feeder}
 }
 
 func appendUniqueUUID(ids []uuid.UUID, id uuid.UUID) []uuid.UUID {
@@ -525,6 +568,11 @@ func (a *API) playoffGenerateErrorResponse(span trace.Span, logger *slog.Logger,
 			return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
 				Code:    Conflict,
 				Message: "Event is FINALIZED; schedule locked",
+			}
+		case games.REASON_QUALIFYING_LOCKED:
+			return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
 			}
 		case games.REASON_VERSION_CONFLICT:
 			return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{

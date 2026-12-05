@@ -513,6 +513,11 @@ func (a *API) generateErrorResponse(span trace.Span, logger *slog.Logger, err er
 				Code:    Conflict,
 				Message: "Event is FINALIZED; schedule locked",
 			}
+		case games.REASON_QUALIFYING_LOCKED:
+			return PostEventsV1EventIdGamesGenerate409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
+			}
 		case games.REASON_VERSION_CONFLICT:
 			return PostEventsV1EventIdGamesGenerate409JSONResponse{
 				Code:    Conflict,
@@ -869,6 +874,16 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 			}, nil
 		}
 	}
+	// Bracket position is graph identity, not schedule metadata: moving a
+	// playoff row would break feeder links. Side overrides, start time, and
+	// notes remain editable.
+	if stored.Phase == games.GamePhasePlayoff &&
+		(request.Body.Round != stored.Round || request.Body.Seq != stored.Seq) {
+		return PutEventsV1EventIdGamesGameNo409JSONResponse{
+			Code:    Conflict,
+			Message: "Playoff round and position are fixed by the bracket",
+		}, nil
+	}
 	if stored.Status != games.GameStatusScheduled {
 		return PutEventsV1EventIdGamesGameNo409JSONResponse{
 			Code:    Conflict,
@@ -974,6 +989,14 @@ func (a *API) DeleteEventsV1EventIdGamesGameNo(ctx context.Context, request Dele
 	if err != nil {
 		return a.deleteGameErrorResponse(span, logger, err), nil
 	}
+	// A playoff row is part of the bracket graph: deleting one would leave its
+	// feeders pointing at a missing game and its consumer permanently TBD.
+	if stored.Phase == games.GamePhasePlayoff {
+		return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
+			Code:    Conflict,
+			Message: "Playoff games are part of the bracket; regenerate to replace them",
+		}, nil
+	}
 	if stored.Phase == games.GamePhaseQualifying {
 		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
 		if err != nil {
@@ -1061,6 +1084,18 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 		}, nil
 	}
 
+	// A playoff game must produce a winner so the bracket can advance; a tie
+	// has no tiebreak field yet, so refuse it rather than pick a side.
+	if updated.Phase == games.GamePhasePlayoff &&
+		updated.Status == games.GameStatusCompleted &&
+		updated.ScoreA != nil && updated.ScoreB != nil &&
+		*updated.ScoreA == *updated.ScoreB {
+		return PutEventsV1EventIdGamesGameNoResult400JSONResponse{
+			Code:    InvalidBody,
+			Message: "Playoff games cannot end in a tie; record the tiebreak outcome",
+		}, nil
+	}
+
 	if updated.Phase == games.GamePhasePlayoff {
 		advances, champion, err := a.playoffAdvancements(ctx, updated)
 		if err != nil {
@@ -1124,6 +1159,8 @@ func gameErrorStatus(err error) (int, string) {
 			return 404, "Game not found"
 		case games.REASON_EVENT_FINALIZED:
 			return 409, "Event is FINALIZED; schedule locked"
+		case games.REASON_QUALIFYING_LOCKED:
+			return 409, playoffLockedText
 		case games.REASON_VERSION_CONFLICT:
 			return 409, "Concurrent schedule change; refetch and retry"
 		case games.REASON_NO_VALID_PAIRING:
@@ -1185,8 +1222,8 @@ func applyGameSchedule(stored games.Game, body GameScheduleRequest) (games.Game,
 	updated := stored
 	updated.Round = body.Round
 	updated.Seq = body.Seq
-	updated.SideA = sideFromInput(body.SideA)
-	updated.SideB = sideFromInput(body.SideB)
+	updated.SideA = applySideInput(stored.SideA, body.SideA)
+	updated.SideB = applySideInput(stored.SideB, body.SideB)
 	updated.StartTime = body.StartTime
 	updated.Notes = body.Notes
 	updated.Version = stored.Version + 1
@@ -1231,6 +1268,24 @@ func (a *API) requireConfirmedSides(ctx context.Context, eventID uuid.UUID, side
 	return nil
 }
 
+// applySideInput rebuilds a side from the request while preserving the
+// feeder provenance when the admin left the team unchanged. Changing the team
+// clears AdvancedFrom: the side is then an admin override, not an auto-fill,
+// so a later result correction must not overwrite it.
+func applySideInput(stored games.Side, in GameSideInput) games.Side {
+	side := sideFromInput(in)
+	if stored.AdvancedFrom != nil && sameTeamID(stored.TeamID, side.TeamID) {
+		side.AdvancedFrom = stored.AdvancedFrom
+	}
+	return side
+}
+
+func sameTeamID(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
 func positionTaken(existing []games.Game, phase games.GamePhase, round, seq int) bool {
 	for _, g := range existing {
 		if g.Phase == phase && g.Round == round && g.Seq == seq {
@@ -1374,6 +1429,10 @@ func sideToApiSide(s games.Side, names map[string]string) GameSide {
 		if name, ok := names[s.TeamID.String()]; ok {
 			side.TeamName = &name
 		}
+	}
+	if s.AdvancedFrom != nil {
+		source := *s.AdvancedFrom
+		side.AdvancedFromGameId = &source
 	}
 	return side
 }

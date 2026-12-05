@@ -50,6 +50,7 @@ type eventDynamo struct {
 	LastGameNo            int
 	Tiebreakers           []string
 	ChampionTeamID        *string
+	PlayoffGeneration     int `dynamodbav:",omitempty"`
 }
 
 type eventMediaItemDynamo struct {
@@ -120,6 +121,7 @@ func newEventDynamo(event events.Event) eventDynamo {
 		LastGameNo:           event.LastGameNo,
 		Tiebreakers:          tiebreakersToDynamo(event.Tiebreakers),
 		ChampionTeamID:       uuidPtrToStringPtr(event.ChampionTeamID),
+		PlayoffGeneration:    event.PlayoffGeneration,
 	}
 }
 
@@ -198,6 +200,7 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		LastGameNo:         event.LastGameNo,
 		Tiebreakers:        tiebreakersFromDynamo(event.Tiebreakers),
 		ChampionTeamID:     championTeamID,
+		PlayoffGeneration:  event.PlayoffGeneration,
 	}
 }
 

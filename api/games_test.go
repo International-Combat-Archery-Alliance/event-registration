@@ -1072,6 +1072,46 @@ func TestScheduleEdit(t *testing.T) {
 		assert.Empty(t, *written, "a result row must never be edited by the schedule path")
 	})
 
+	t.Run("playoff round and position are immutable", func(t *testing.T) {
+		stored := scheduledGame(eventID, 3, 2, 1, a, b)
+		stored.Phase = games.GamePhasePlayoff
+		mock, written := newMock(stored)
+
+		moved := &GameScheduleRequest{
+			Round: 2, Seq: 2,
+			SideA:   GameSideInput{TeamId: &a},
+			SideB:   GameSideInput{TeamId: &b},
+			Version: 1,
+		}
+		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNo(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoRequestObject{EventId: eventID, GameNo: 3, Body: moved})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PutEventsV1EventIdGamesGameNo409JSONResponse:
+			assert.Equal(t, Conflict, r.Code)
+			assert.Contains(t, r.Message, "fixed by the bracket")
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.Empty(t, *written)
+
+		unchangedPosition := &GameScheduleRequest{
+			Round: 2, Seq: 1,
+			SideA:   GameSideInput{TeamId: &c},
+			SideB:   GameSideInput{TeamId: &d},
+			Version: 1,
+		}
+		resp, err = gamesTestAPI(mock).PutEventsV1EventIdGamesGameNo(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoRequestObject{EventId: eventID, GameNo: 3, Body: unchangedPosition})
+		require.NoError(t, err)
+		switch resp.(type) {
+		case PutEventsV1EventIdGamesGameNo200JSONResponse:
+		default:
+			t.Fatalf("side overrides at the same position must stay allowed: %T", resp)
+		}
+		assert.Equal(t, c, *written.SideA.TeamID)
+	})
+
 	t.Run("stale version is a conflict", func(t *testing.T) {
 		stored := scheduledGame(eventID, 3, 1, 1, a, b)
 		mock, written := newMock(stored)
@@ -1157,6 +1197,36 @@ func TestDeleteGame(t *testing.T) {
 			t.Fatalf("unexpected response type: %T", resp)
 		}
 		assert.Equal(t, []int{9}, deleted)
+	})
+
+	t.Run("refuses a PLAYOFF row", func(t *testing.T) {
+		stored := scheduledGame(eventID, 9, 1, 1, a, b)
+		stored.Phase = games.GamePhasePlayoff
+		deleted := false
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			},
+			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
+				return stored, nil
+			},
+			DeleteScheduledGameFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {
+				deleted = true
+				return nil
+			},
+			GetTeamFunc: testTeamNames(),
+		}
+		resp, err := gamesTestAPI(mock).DeleteEventsV1EventIdGamesGameNo(gamesCtx(),
+			DeleteEventsV1EventIdGamesGameNoRequestObject{EventId: eventID, GameNo: 9})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case DeleteEventsV1EventIdGamesGameNo409JSONResponse:
+			assert.Equal(t, Conflict, r.Code)
+			assert.Contains(t, r.Message, "regenerate")
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.False(t, deleted)
 	})
 
 	t.Run("refuses a game holding a result", func(t *testing.T) {
@@ -1293,6 +1363,55 @@ func TestGameResultEndpoint(t *testing.T) {
 		assert.Nil(t, written.ForfeitSide)
 		assert.Equal(t, 4, *written.ScoreA)
 		assert.Equal(t, 6, *written.ScoreB)
+	})
+
+	t.Run("playoff ties are rejected", func(t *testing.T) {
+		stored := scheduledGame(eventID, 2, 1, 1, a, b)
+		stored.Phase = games.GamePhasePlayoff
+		mock, written := newMock(stored)
+		body := &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(7), ScoreB: ptrInt(7), Version: 1}
+		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PutEventsV1EventIdGamesGameNoResult400JSONResponse:
+			assert.Equal(t, InvalidBody, r.Code)
+			assert.Contains(t, r.Message, "tie")
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.Empty(t, *written)
+	})
+
+	t.Run("playoff unequal scores are accepted", func(t *testing.T) {
+		stored := scheduledGame(eventID, 2, 1, 1, a, b)
+		stored.Phase = games.GamePhasePlayoff
+		mock, _ := newMock(stored)
+		body := &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(9), ScoreB: ptrInt(7), Version: 1}
+		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
+		require.NoError(t, err)
+		switch resp.(type) {
+		case PutEventsV1EventIdGamesGameNoResult200JSONResponse:
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("qualifying ties remain allowed", func(t *testing.T) {
+		stored := scheduledGame(eventID, 2, 1, 1, a, b)
+		mock, written := newMock(stored)
+		body := &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(7), ScoreB: ptrInt(7), Version: 1}
+		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
+		require.NoError(t, err)
+		switch resp.(type) {
+		case PutEventsV1EventIdGamesGameNoResult200JSONResponse:
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+		assert.Equal(t, 7, *written.ScoreA)
+		assert.Equal(t, 7, *written.ScoreB)
 	})
 
 	t.Run("version conflict does not write", func(t *testing.T) {

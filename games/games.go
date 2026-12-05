@@ -112,10 +112,12 @@ func (o GameFeedOutcome) OrWinner() GameFeedOutcome {
 
 // Side is one participant in a game. A bye side carries no team; a playoff
 // side may be undetermined (no team, not a bye) until its feeder games
-// resolve.
+// resolve. AdvancedFrom records the feeder game that auto-filled the side; a
+// nil value means the side was set manually by an admin (or is still TBD).
 type Side struct {
-	TeamID *uuid.UUID
-	IsBye  bool
+	TeamID       *uuid.UUID
+	IsBye        bool
+	AdvancedFrom *uuid.UUID
 }
 
 // Real reports whether the side is an actual participating team.
@@ -174,6 +176,15 @@ type Repository interface {
 	// after a successful grant cannot be raced by another schedule writer
 	// without that writer invalidating this epoch.
 	BeginScheduleWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
+
+	// BeginPlayoffWrite is the epoch grant for generating a playoff bracket.
+	// In one transaction it sets the EVENT item's PlayoffGeneration marker
+	// (permanently locking the qualifying field), increments Version and
+	// ScheduleGeneration, and requires expectedVersion to still be current
+	// and the event not FINALIZED. It returns the new event Version. The
+	// marker is the structural counterpart of the qualifying-lock checks:
+	// once it exists, no qualifying schedule write can pass its condition.
+	BeginPlayoffWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
 
 	// ReserveGameNumbers advances the EVENT item's LastGameNo high-water mark
 	// to lastGameNo (never backwards) and increments Version when
@@ -277,6 +288,11 @@ func (g Game) Validate() error {
 	for _, side := range []Side{g.SideA, g.SideB} {
 		if side.IsBye && side.TeamID != nil {
 			return NewInvalidGameResultError("bye side must not carry a team", nil)
+		}
+		// Advancement provenance is bracket metadata: a side auto-filled by a
+		// feeder is only meaningful in a PLAYOFF game.
+		if side.AdvancedFrom != nil && g.Phase != GamePhasePlayoff {
+			return NewInvalidGamePhaseError("side advancement provenance requires PLAYOFF phase", nil)
 		}
 	}
 	if g.ForfeitSide != nil && !g.ForfeitSide.Valid() {

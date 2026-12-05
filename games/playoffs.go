@@ -107,12 +107,14 @@ func GenerateSingleElimination(eventID uuid.UUID, seeds []uuid.UUID) ([]Game, er
 			consumer.PrevBID = &prevB.ID
 			if prevA.Status == GameStatusBye {
 				if team, ok := Winner(*prevA); ok {
-					consumer.SideA = Side{TeamID: &team}
+					feederID := prevA.ID
+					consumer.SideA = Side{TeamID: &team, AdvancedFrom: &feederID}
 				}
 			}
 			if prevB.Status == GameStatusBye {
 				if team, ok := Winner(*prevB); ok {
-					consumer.SideB = Side{TeamID: &team}
+					feederID := prevB.ID
+					consumer.SideB = Side{TeamID: &team, AdvancedFrom: &feederID}
 				}
 			}
 		}
@@ -197,8 +199,10 @@ func placeEntries(region []playoffEntry, reversed bool) []roundOneMatch {
 	return append(placeEntries(top, false), placeEntries(bottom, true)...)
 }
 
-// Advancement is one slot fill produced by resolving a game: the target game
-// and side plus the team that advances into it.
+// Advancement is one slot mutation produced by resolving a game: the target
+// game and side plus the team that advances into it. A zero TeamID on a
+// ResultAdvancement is a retraction; the accompanying Target side is then
+// empty and is the authoritative representation.
 type Advancement struct {
 	TargetID uuid.UUID
 	Slot     GameSlot
@@ -303,6 +307,103 @@ func Advancements(g Game) []Advancement {
 	return fills
 }
 
+// SlotChange is one slot mutation produced by resolving/correcting a game:
+// TeamID non-nil fills the slot (from a feeder advance), nil clears it (the
+// feeder's previous auto-fill is retracted).
+type SlotChange struct {
+	TargetID uuid.UUID
+	Slot     GameSlot
+	TeamID   *uuid.UUID
+}
+
+// ResolveSlotChanges returns the downstream slot mutations for a game's new
+// result. For COMPLETED/FORFEIT it fills the winner path and loser path; an
+// already-filled slot is only overwritten when its AdvancedFrom is this very
+// game (a correction), and left alone when it was set by an admin
+// (AdvancedFrom nil or a different feeder). For SCHEDULED/IN_PROGRESS/
+// CANCELLED/DOUBLE_FORFEIT it CLEARS every slot whose AdvancedFrom is this
+// game. IN_PROGRESS itself never advances, and BYE rows produce no changes.
+//
+// The bracket contains the TARGETS; updated is the feeder with its new result.
+func ResolveSlotChanges(bracket []Game, updated Game) []SlotChange {
+	byID := make(map[uuid.UUID]Game, len(bracket))
+	for _, g := range bracket {
+		byID[g.ID] = g
+	}
+
+	switch updated.Status {
+	case GameStatusCompleted, GameStatusForfeit:
+		// Fill the winner and loser paths below.
+	case GameStatusScheduled, GameStatusInProgress, GameStatusCancelled, GameStatusDoubleForfeit:
+		// Retract every slot this game previously auto-filled.
+		var changes []SlotChange
+		for _, target := range bracket {
+			for _, slot := range []GameSlot{GameSlotA, GameSlotB} {
+				side := sideAt(target, slot)
+				if side.AdvancedFrom != nil && *side.AdvancedFrom == updated.ID {
+					changes = append(changes, SlotChange{TargetID: target.ID, Slot: slot})
+				}
+			}
+		}
+		return changes
+	default:
+		// BYE and any other status never change downstream slots.
+		return nil
+	}
+
+	type fill struct {
+		target uuid.UUID
+		slot   GameSlot
+		team   uuid.UUID
+	}
+	var fills []fill
+	if winner, ok := Winner(updated); ok && updated.NextGameID != nil && updated.NextGameSlot != nil {
+		fills = append(fills, fill{target: *updated.NextGameID, slot: *updated.NextGameSlot, team: winner})
+	}
+	if loser, ok := Loser(updated); ok && updated.LoserNextGameID != nil && updated.LoserNextGameSlot != nil {
+		fills = append(fills, fill{target: *updated.LoserNextGameID, slot: *updated.LoserNextGameSlot, team: loser})
+	}
+
+	var changes []SlotChange
+	for _, f := range fills {
+		target, ok := byID[f.target]
+		if !ok {
+			continue
+		}
+		side := sideAt(target, f.slot)
+		if !canAutoFill(side, updated.ID) {
+			continue
+		}
+		team := f.team
+		changes = append(changes, SlotChange{TargetID: f.target, Slot: f.slot, TeamID: &team})
+	}
+	return changes
+}
+
+// canAutoFill reports whether a feeder may write the slot: an empty slot is
+// always fillable, while an occupied slot is only replaceable when this same
+// feeder previously filled it (a corrected result).
+func canAutoFill(side Side, feederID uuid.UUID) bool {
+	if side.IsBye {
+		return false
+	}
+	if !side.Real() {
+		return true
+	}
+	return side.AdvancedFrom != nil && *side.AdvancedFrom == feederID
+}
+
+func sideAt(g Game, slot GameSlot) Side {
+	switch slot {
+	case GameSlotA:
+		return g.SideA
+	case GameSlotB:
+		return g.SideB
+	default:
+		return Side{}
+	}
+}
+
 // Champion returns the winner of a resolved final. The final is the PLAYOFF
 // game with no onward edges and no loser-fed slot; an unresolved final reports
 // false.
@@ -356,6 +457,7 @@ func ValidateBracket(games []Game) error {
 
 	finals := 0
 	thirds := 0
+	var finalGame, thirdGame *Game
 	for i := range games {
 		g := &games[i]
 
@@ -371,6 +473,9 @@ func ValidateBracket(games []Game) error {
 			if prev.id == nil {
 				continue
 			}
+			if *prev.id == g.ID {
+				return NewInvalidScheduleError(fmt.Sprintf("game %s feeds itself", g.ID), nil)
+			}
 			feederIdx, exists := byID[*prev.id]
 			if !exists {
 				return NewInvalidScheduleError(fmt.Sprintf("game %s prev %s feeder %s does not exist", g.ID, prev.label, *prev.id), nil)
@@ -378,6 +483,9 @@ func ValidateBracket(games []Game) error {
 			feeder := &games[feederIdx]
 			switch prev.outcome.OrWinner() {
 			case GameFeedWinner:
+				if g.Round != feeder.Round+1 {
+					return NewInvalidScheduleError(fmt.Sprintf("game %s winner feeder %s is not from the previous round", g.ID, feeder.ID), nil)
+				}
 				if feeder.NextGameID == nil || *feeder.NextGameID != g.ID {
 					return NewInvalidScheduleError(fmt.Sprintf("game %s prev %s winner link not mirrored by feeder %s", g.ID, prev.label, feeder.ID), nil)
 				}
@@ -385,6 +493,9 @@ func ValidateBracket(games []Game) error {
 					return NewInvalidScheduleError(fmt.Sprintf("game %s prev %s winner slot does not match feeder %s", g.ID, prev.label, feeder.ID), nil)
 				}
 			case GameFeedLoser:
+				if g.Round != feeder.Round+2 {
+					return NewInvalidScheduleError(fmt.Sprintf("game %s loser feeder %s must be two rounds back", g.ID, feeder.ID), nil)
+				}
 				if feeder.LoserNextGameID == nil || *feeder.LoserNextGameID != g.ID {
 					return NewInvalidScheduleError(fmt.Sprintf("game %s prev %s loser link not mirrored by feeder %s", g.ID, prev.label, feeder.ID), nil)
 				}
@@ -395,6 +506,9 @@ func ValidateBracket(games []Game) error {
 		}
 
 		if g.NextGameID != nil {
+			if *g.NextGameID == g.ID {
+				return NewInvalidScheduleError(fmt.Sprintf("game %s feeds itself", g.ID), nil)
+			}
 			if g.NextGameSlot == nil || !g.NextGameSlot.Valid() {
 				return NewInvalidScheduleError(fmt.Sprintf("game %s has an invalid next slot", g.ID), nil)
 			}
@@ -407,6 +521,9 @@ func ValidateBracket(games []Game) error {
 			}
 		}
 		if g.LoserNextGameID != nil {
+			if *g.LoserNextGameID == g.ID {
+				return NewInvalidScheduleError(fmt.Sprintf("game %s feeds itself", g.ID), nil)
+			}
 			if g.LoserNextGameSlot == nil || !g.LoserNextGameSlot.Valid() {
 				return NewInvalidScheduleError(fmt.Sprintf("game %s has an invalid loser next slot", g.ID), nil)
 			}
@@ -431,8 +548,10 @@ func ValidateBracket(games []Game) error {
 		switch {
 		case IsFinal(*g):
 			finals++
+			finalGame = g
 		case thirdPlaceGame(*g):
 			thirds++
+			thirdGame = g
 		default:
 			if g.NextGameID == nil {
 				return NewInvalidScheduleError(fmt.Sprintf("non-final game %s has no winner edge", g.ID), nil)
@@ -443,8 +562,65 @@ func ValidateBracket(games []Game) error {
 	if finals != 1 {
 		return NewInvalidScheduleError(fmt.Sprintf("bracket must have exactly one final, got %d", finals), nil)
 	}
+	if finalGame.Seq != 1 {
+		return NewInvalidScheduleError(fmt.Sprintf("final %s must be seq 1, got %d", finalGame.ID, finalGame.Seq), nil)
+	}
 	if thirds > 1 {
 		return NewInvalidScheduleError(fmt.Sprintf("bracket must have at most one third-place game, got %d", thirds), nil)
+	}
+	if thirdGame != nil {
+		if thirdGame.Seq != 1 {
+			return NewInvalidScheduleError(fmt.Sprintf("third-place game %s must be seq 1, got %d", thirdGame.ID, thirdGame.Seq), nil)
+		}
+		if thirdGame.Round != finalGame.Round+1 {
+			return NewInvalidScheduleError(fmt.Sprintf("third-place game %s must follow the final round", thirdGame.ID), nil)
+		}
+	}
+
+	// Reachability: following prev links backwards from the final must reach
+	// every championship game exactly once. The third-place game is an
+	// intentional second root (no onward edge into the final), so it starts
+	// its own walk; a disconnected cycle therefore leaves games unvisited.
+	if err := validateBracketReachability(games, finalGame, thirdGame); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateBracketReachability walks prev links from the final and, when
+// present, the third-place game. Every game must be visited exactly once.
+func validateBracketReachability(games []Game, final, third *Game) error {
+	byID := make(map[uuid.UUID]Game, len(games))
+	for _, g := range games {
+		byID[g.ID] = g
+	}
+
+	visited := make(map[uuid.UUID]bool, len(games))
+	queue := []uuid.UUID{final.ID}
+	if third != nil {
+		queue = append(queue, third.ID)
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if visited[id] {
+			// The third-place game shares its semifinal feeders with the
+			// final, so shared ancestry is expected; count each game once.
+			continue
+		}
+		visited[id] = true
+		g, ok := byID[id]
+		if !ok {
+			return NewInvalidScheduleError(fmt.Sprintf("game %s does not exist", id), nil)
+		}
+		for _, prev := range []*uuid.UUID{g.PrevAID, g.PrevBID} {
+			if prev != nil {
+				queue = append(queue, *prev)
+			}
+		}
+	}
+	if len(visited) != len(games) {
+		return NewInvalidScheduleError(fmt.Sprintf("bracket has %d games but only %d are reachable from the final", len(games), len(visited)), nil)
 	}
 	return nil
 }
@@ -484,6 +660,26 @@ func sideTeam(side Side) (uuid.UUID, bool) {
 	return *side.TeamID, true
 }
 
+// realTeams returns the real participating teams on a game's two sides.
+func realTeams(g Game) []uuid.UUID {
+	var teams []uuid.UUID
+	for _, side := range []Side{g.SideA, g.SideB} {
+		if side.Real() {
+			teams = append(teams, *side.TeamID)
+		}
+	}
+	return teams
+}
+
+// orderedByRank sorts a copy of teams by ascending qualifying rank.
+func orderedByRank(teams []uuid.UUID, rankOf map[uuid.UUID]int) []uuid.UUID {
+	out := append([]uuid.UUID(nil), teams...)
+	sort.Slice(out, func(i, j int) bool {
+		return rankedBefore(out[i], out[j], rankOf)
+	})
+	return out
+}
+
 // RankedTeam is one team's qualifying position feeding placement ties.
 type RankedTeam struct {
 	TeamID         uuid.UUID
@@ -494,6 +690,22 @@ type RankedTeam struct {
 type TeamPlacement struct {
 	TeamID    uuid.UUID
 	Placement int // 1-based final placement
+}
+
+// BracketResolved reports whether every bracket game is settled for
+// placement: COMPLETED, FORFEIT, DOUBLE_FORFEIT, or BYE. CANCELLED and
+// SCHEDULED/IN_PROGRESS are not resolved for a bracket. Finalize (a later
+// workstream) must use this predicate, not GameStatus.Resolved(): a cancelled
+// playoff game has no winner and cannot feed placement.
+func BracketResolved(bracket []Game) bool {
+	for _, g := range bracket {
+		switch g.Status {
+		case GameStatusCompleted, GameStatusForfeit, GameStatusDoubleForfeit, GameStatusBye:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // ComputePlacement derives the bracket-adjusted final placement (RFC-0003 §6)
@@ -510,11 +722,13 @@ func ComputePlacement(bracket []Game, qualifying []RankedTeam) ([]TeamPlacement,
 	if err := ValidateBracket(bracket); err != nil {
 		return nil, err
 	}
-	for _, g := range bracket {
-		switch g.Status {
-		case GameStatusCompleted, GameStatusForfeit, GameStatusDoubleForfeit, GameStatusBye:
-		default:
-			return nil, NewInvalidScheduleError(fmt.Sprintf("cannot compute placement while game %s is %s", g.ID, g.Status), nil)
+	if !BracketResolved(bracket) {
+		for _, g := range bracket {
+			switch g.Status {
+			case GameStatusCompleted, GameStatusForfeit, GameStatusDoubleForfeit, GameStatusBye:
+			default:
+				return nil, NewInvalidScheduleError(fmt.Sprintf("cannot compute placement while game %s is %s", g.ID, g.Status), nil)
+			}
 		}
 	}
 
@@ -568,35 +782,65 @@ func ComputePlacement(bracket []Game, qualifying []RankedTeam) ([]TeamPlacement,
 		return nil
 	}
 
-	champion, ok := Winner(*final)
-	if !ok {
-		return nil, NewInvalidScheduleError("bracket final has no winner", nil)
-	}
-	runnerUp, ok := Loser(*final)
-	if !ok {
-		return nil, NewInvalidScheduleError("bracket final has no runner-up", nil)
-	}
-	if err := assign(champion); err != nil {
-		return nil, err
-	}
-	if err := assign(runnerUp); err != nil {
-		return nil, err
+	if final.Status == GameStatusDoubleForfeit {
+		// A double-forfeited final has no champion: both finalists take
+		// 1st/2nd ordered by qualifying rank.
+		finalists := orderedByRank(realTeams(*final), rankOf)
+		if len(finalists) != 2 {
+			return nil, NewInvalidScheduleError("double-forfeited final must name two finalists", nil)
+		}
+		if err := assign(finalists[0]); err != nil {
+			return nil, err
+		}
+		if err := assign(finalists[1]); err != nil {
+			return nil, err
+		}
+	} else {
+		champion, ok := Winner(*final)
+		if !ok {
+			return nil, NewInvalidScheduleError("bracket final has no winner", nil)
+		}
+		runnerUp, ok := Loser(*final)
+		if !ok {
+			return nil, NewInvalidScheduleError("bracket final has no runner-up", nil)
+		}
+		if err := assign(champion); err != nil {
+			return nil, err
+		}
+		if err := assign(runnerUp); err != nil {
+			return nil, err
+		}
 	}
 
 	if third != nil {
-		thirdWinner, ok := Winner(*third)
-		if !ok {
-			return nil, NewInvalidScheduleError("third-place game has no winner", nil)
-		}
-		fourth, ok := Loser(*third)
-		if !ok {
-			return nil, NewInvalidScheduleError("third-place game has no loser", nil)
-		}
-		if err := assign(thirdWinner); err != nil {
-			return nil, err
-		}
-		if err := assign(fourth); err != nil {
-			return nil, err
+		if third.Status == GameStatusDoubleForfeit {
+			// A double-forfeited third-place game places both participants
+			// 3rd/4th by qualifying rank.
+			participants := orderedByRank(realTeams(*third), rankOf)
+			if len(participants) != 2 {
+				return nil, NewInvalidScheduleError("double-forfeited third-place game must name two teams", nil)
+			}
+			if err := assign(participants[0]); err != nil {
+				return nil, err
+			}
+			if err := assign(participants[1]); err != nil {
+				return nil, err
+			}
+		} else {
+			thirdWinner, ok := Winner(*third)
+			if !ok {
+				return nil, NewInvalidScheduleError("third-place game has no winner", nil)
+			}
+			fourth, ok := Loser(*third)
+			if !ok {
+				return nil, NewInvalidScheduleError("third-place game has no loser", nil)
+			}
+			if err := assign(thirdWinner); err != nil {
+				return nil, err
+			}
+			if err := assign(fourth); err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		// N=3 has no third-place game: the loser of the one real semifinal is
@@ -613,12 +857,25 @@ func ComputePlacement(bracket []Game, qualifying []RankedTeam) ([]TeamPlacement,
 		if len(semifinalGames) != 1 {
 			return nil, NewInvalidScheduleError(fmt.Sprintf("expected exactly one real semifinal without a third-place game, got %d", len(semifinalGames)), nil)
 		}
-		thirdPlace, ok := Loser(semifinalGames[0])
-		if !ok {
-			return nil, NewInvalidScheduleError("semifinal has no loser for third place", nil)
-		}
-		if err := assign(thirdPlace); err != nil {
-			return nil, err
+		realSemi := semifinalGames[0]
+		if realSemi.Status == GameStatusDoubleForfeit {
+			// Both semifinalists forfeited: the better-ranked is third and
+			// the other falls through to the never-won group.
+			participants := orderedByRank(realTeams(realSemi), rankOf)
+			if len(participants) != 2 {
+				return nil, NewInvalidScheduleError("double-forfeited semifinal must name two teams", nil)
+			}
+			if err := assign(participants[0]); err != nil {
+				return nil, err
+			}
+		} else {
+			thirdPlace, ok := Loser(realSemi)
+			if !ok {
+				return nil, NewInvalidScheduleError("semifinal has no loser for third place", nil)
+			}
+			if err := assign(thirdPlace); err != nil {
+				return nil, err
+			}
 		}
 	}
 
