@@ -373,7 +373,7 @@ func TestWinnerLoser(t *testing.T) {
 	cases := []outcomeCase{
 		{name: "completed higher A wins", status: GameStatusCompleted, scoreA: intPtr(10), scoreB: intPtr(8), wantWinner: slotPtr(GameSlotA), wantLoser: slotPtr(GameSlotB)},
 		{name: "completed higher B wins", status: GameStatusCompleted, scoreA: intPtr(8), scoreB: intPtr(10), wantWinner: slotPtr(GameSlotB), wantLoser: slotPtr(GameSlotA)},
-		{name: "completed draw falls back to B", status: GameStatusCompleted, scoreA: intPtr(9), scoreB: intPtr(9), wantWinner: slotPtr(GameSlotB), wantLoser: slotPtr(GameSlotA)},
+		{name: "playoff draw has no winner", status: GameStatusCompleted, scoreA: intPtr(9), scoreB: intPtr(9)},
 		{name: "forfeit A means B wins", status: GameStatusForfeit, forfeit: slotPtr(GameSlotA), wantWinner: slotPtr(GameSlotB), wantLoser: slotPtr(GameSlotA)},
 		{name: "forfeit B means A wins", status: GameStatusForfeit, forfeit: slotPtr(GameSlotB), wantWinner: slotPtr(GameSlotA), wantLoser: slotPtr(GameSlotB)},
 		{name: "bye on side B advances A", status: GameStatusBye, byeSide: slotPtr(GameSlotB), wantWinner: slotPtr(GameSlotA)},
@@ -1312,4 +1312,23 @@ func bracketShape(games []Game, rank map[uuid.UUID]int) []string {
 		))
 	}
 	return lines
+}
+
+func TestQualifyingDrawFallsBackToB(t *testing.T) {
+	a, b := testTeams()
+	g := Game{
+		Phase:   GamePhaseQualifying,
+		Status:  GameStatusCompleted,
+		SideA:   realSide(a),
+		SideB:   realSide(b),
+		ScoreA:  intPtr(9),
+		ScoreB:  intPtr(9),
+		Version: 1,
+	}
+	winner, ok := Winner(g)
+	require.True(t, ok)
+	assert.Equal(t, b, winner)
+	loser, ok := Loser(g)
+	require.True(t, ok)
+	assert.Equal(t, a, loser)
 }

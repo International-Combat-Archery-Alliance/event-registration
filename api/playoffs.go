@@ -285,13 +285,13 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 				Message: "Failed to get bracket",
 			}, nil
 		}
+		applySeedFallback(playoff, ranked)
 		places, err := games.ComputePlacement(playoff, ranked)
 		if err != nil {
 			// A structurally valid bracket whose placement cannot be derived
-			// is a domain condition, not an outage: serve the bracket with an
-			// empty placement instead of failing the public read.
-			span.RecordError(err)
-			logger.Error("Failed to compute bracket placement", "error", err)
+			// is a data condition, not an outage: serve the bracket with an
+			// empty placement and keep the read available.
+			logger.Warn("Failed to compute bracket placement; serving empty placement", "error", err)
 		} else {
 			placement = playoffPlacements(places, ranked, names)
 		}
@@ -594,6 +594,30 @@ func computeRankedQualifying(event events.Event, allGames []games.Game, particip
 	return ranked, nil
 }
 
+// applySeedFallback fills missing seeds on stored brackets that predate the
+// Side.Seed field. The final qualifying order is the seed order, so its rank
+// is the right value for every bracket participant.
+func applySeedFallback(bracket []games.Game, ranked []games.RankedTeam) {
+	if len(ranked) == 0 {
+		return
+	}
+	seeds := make(map[uuid.UUID]int, len(ranked))
+	for _, team := range ranked {
+		seeds[team.TeamID] = team.QualifyingRank
+	}
+	for i := range bracket {
+		for _, side := range []*games.Side{&bracket[i].SideA, &bracket[i].SideB} {
+			if side.TeamID == nil || side.Seed != nil {
+				continue
+			}
+			if seed, ok := seeds[*side.TeamID]; ok && seed > 0 {
+				s := seed
+				side.Seed = &s
+			}
+		}
+	}
+}
+
 func playoffPlacements(places []games.TeamPlacement, ranked []games.RankedTeam, names map[string]string) []PlayoffPlacement {
 	rankByTeam := make(map[uuid.UUID]int, len(ranked))
 	for _, team := range ranked {
@@ -703,14 +727,14 @@ func (a *API) playoffAdvancements(ctx context.Context, updated games.Game) ([]ga
 
 		switch change.Slot {
 		case games.GameSlotA:
-			target.SideA = targetSide(updated.ID, change.TeamID)
+			target.SideA = targetSide(updated.ID, change.TeamID, change.Seed)
 		case games.GameSlotB:
-			target.SideB = targetSide(updated.ID, change.TeamID)
+			target.SideB = targetSide(updated.ID, change.TeamID, change.Seed)
 		default:
 			return nil, games.ChampionChange{}, fmt.Errorf("invalid playoff advancement slot %q", change.Slot)
 		}
 
-		advancement := games.Advancement{TargetID: change.TargetID, Slot: change.Slot}
+		advancement := games.Advancement{TargetID: change.TargetID, Slot: change.Slot, Seed: change.Seed}
 		if change.TeamID != nil {
 			advancement.TeamID = *change.TeamID
 		}
@@ -737,13 +761,13 @@ func (a *API) playoffAdvancements(ctx context.Context, updated games.Game) ([]ga
 }
 
 // targetSide builds the side state for a slot change: a fill records the
-// feeder as provenance, a clear empties the side.
-func targetSide(feederID uuid.UUID, teamID *uuid.UUID) games.Side {
+// feeder as provenance and carries the original seed, a clear empties the side.
+func targetSide(feederID uuid.UUID, teamID *uuid.UUID, seed *int) games.Side {
 	if teamID == nil {
 		return games.Side{}
 	}
 	feeder := feederID
-	return games.Side{TeamID: teamID, AdvancedFrom: &feeder}
+	return games.Side{TeamID: teamID, Seed: seed, AdvancedFrom: &feeder}
 }
 
 func appendUniqueUUID(ids []uuid.UUID, id uuid.UUID) []uuid.UUID {

@@ -2023,6 +2023,12 @@ components:
         isBye:
           type: boolean
           example: false
+        seed:
+          type: integer
+          nullable: true
+          readOnly: true
+          description: The team's original playoff seed, carried through advancement.
+          example: 1
         advancedFromGameId:
           type: string
           format: uuid

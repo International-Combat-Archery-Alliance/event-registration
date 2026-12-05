@@ -35,9 +35,11 @@ type gameDynamo struct {
 	SideATeamID           *string
 	SideAIsBye            bool
 	SideASource           *string `dynamodbav:",omitempty"`
+	SideASeed             *int    `dynamodbav:",omitempty"`
 	SideBTeamID           *string
 	SideBIsBye            bool
 	SideBSource           *string `dynamodbav:",omitempty"`
+	SideBSeed             *int    `dynamodbav:",omitempty"`
 	ScoreA                *int
 	ScoreB                *int
 	ForfeitSide           *string
@@ -81,9 +83,11 @@ func newGameDynamo(game games.Game) gameDynamo {
 		SideATeamID:           uuidPtrToStringPtr(game.SideA.TeamID),
 		SideAIsBye:            game.SideA.IsBye,
 		SideASource:           uuidPtrToStringPtr(game.SideA.AdvancedFrom),
+		SideASeed:             game.SideA.Seed,
 		SideBTeamID:           uuidPtrToStringPtr(game.SideB.TeamID),
 		SideBIsBye:            game.SideB.IsBye,
 		SideBSource:           uuidPtrToStringPtr(game.SideB.AdvancedFrom),
+		SideBSeed:             game.SideB.Seed,
 		ScoreA:                game.ScoreA,
 		ScoreB:                game.ScoreB,
 		ForfeitSide:           slotPtrToStringPtr(game.ForfeitSide),
@@ -238,8 +242,8 @@ func gameFromGameDynamo(item gameDynamo) (games.Game, error) {
 		Round:             item.Round,
 		Seq:               item.Seq,
 		Status:            games.GameStatus(item.Status),
-		SideA:             games.Side{TeamID: sideATeamID, IsBye: item.SideAIsBye, AdvancedFrom: sideASource},
-		SideB:             games.Side{TeamID: sideBTeamID, IsBye: item.SideBIsBye, AdvancedFrom: sideBSource},
+		SideA:             games.Side{TeamID: sideATeamID, IsBye: item.SideAIsBye, AdvancedFrom: sideASource, Seed: item.SideASeed},
+		SideB:             games.Side{TeamID: sideBTeamID, IsBye: item.SideBIsBye, AdvancedFrom: sideBSource, Seed: item.SideBSeed},
 		ScoreA:            item.ScoreA,
 		ScoreB:            item.ScoreB,
 		ForfeitSide:       stringPtrToSlotPtr(item.ForfeitSide),

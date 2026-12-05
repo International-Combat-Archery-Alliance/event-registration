@@ -118,6 +118,10 @@ type Side struct {
 	TeamID       *uuid.UUID
 	IsBye        bool
 	AdvancedFrom *uuid.UUID
+	// Seed is the team's original playoff seed, carried through advancement
+	// so the public bracket can show it on later-round sides. Nil outside
+	// PLAYOFF games and for TBD/byes.
+	Seed *int
 }
 
 // Real reports whether the side is an actual participating team.
@@ -353,6 +357,12 @@ func (g Game) Validate() error {
 		if score != nil && *score < 0 {
 			return NewInvalidGameResultError("scores must not be negative", nil)
 		}
+	}
+	if g.Phase == GamePhasePlayoff &&
+		g.Status == GameStatusCompleted &&
+		g.ScoreA != nil && g.ScoreB != nil &&
+		*g.ScoreA == *g.ScoreB {
+		return NewInvalidGameResultError("playoff games cannot end in a tie", nil)
 	}
 
 	// Loser feeders and explicit feed outcomes are bracket metadata: only a

@@ -170,6 +170,11 @@ func (a *API) DeleteEventsV1EventIdTeamsTeamId(ctx context.Context, request Dele
 					Code:    Conflict,
 					Message: "Event participation changed concurrently; refetch and retry",
 				}, nil
+			case teams.REASON_QUALIFYING_LOCKED:
+				return DeleteEventsV1EventIdTeamsTeamId409JSONResponse{
+					Code:    Conflict,
+					Message: "The qualifying field is locked once a playoff bracket exists",
+				}, nil
 			}
 		}
 
@@ -281,6 +286,11 @@ func (a *API) PostEventsV1EventIdTeamsTeamIdSeed(ctx context.Context, request Po
 				return PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse{
 					Code:    Conflict,
 					Message: "Event changed concurrently; refetch and retry",
+				}, nil
+			case teams.REASON_QUALIFYING_LOCKED:
+				return PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse{
+					Code:    Conflict,
+					Message: "The qualifying field is locked once a playoff bracket exists",
 				}, nil
 			}
 		}

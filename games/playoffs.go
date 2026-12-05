@@ -34,7 +34,7 @@ func GenerateSingleElimination(eventID uuid.UUID, seeds []uuid.UUID) ([]Game, er
 	entries := make([]playoffEntry, size)
 	for i := range entries {
 		if i < len(seeds) {
-			entries[i] = playoffEntry{teamID: seeds[i]}
+			entries[i] = playoffEntry{teamID: seeds[i], seed: i + 1}
 		} else {
 			entries[i] = playoffEntry{bye: true}
 		}
@@ -106,15 +106,15 @@ func GenerateSingleElimination(eventID uuid.UUID, seeds []uuid.UUID) ([]Game, er
 			consumer.PrevAID = &prevA.ID
 			consumer.PrevBID = &prevB.ID
 			if prevA.Status == GameStatusBye {
-				if team, ok := Winner(*prevA); ok {
+				if winner, ok := WinnerSide(*prevA); ok {
 					feederID := prevA.ID
-					consumer.SideA = Side{TeamID: &team, AdvancedFrom: &feederID}
+					consumer.SideA = Side{TeamID: winner.TeamID, Seed: winner.Seed, AdvancedFrom: &feederID}
 				}
 			}
 			if prevB.Status == GameStatusBye {
-				if team, ok := Winner(*prevB); ok {
+				if winner, ok := WinnerSide(*prevB); ok {
 					feederID := prevB.ID
-					consumer.SideB = Side{TeamID: &team, AdvancedFrom: &feederID}
+					consumer.SideB = Side{TeamID: winner.TeamID, Seed: winner.Seed, AdvancedFrom: &feederID}
 				}
 			}
 		}
@@ -158,6 +158,7 @@ func GenerateSingleElimination(eventID uuid.UUID, seeds []uuid.UUID) ([]Game, er
 type playoffEntry struct {
 	teamID uuid.UUID
 	bye    bool
+	seed   int
 }
 
 func (e playoffEntry) side() Side {
@@ -165,7 +166,8 @@ func (e playoffEntry) side() Side {
 		return Side{IsBye: true}
 	}
 	id := e.teamID
-	return Side{TeamID: &id}
+	seed := e.seed
+	return Side{TeamID: &id, Seed: &seed}
 }
 
 type roundOneMatch struct {
@@ -207,6 +209,7 @@ type Advancement struct {
 	TargetID uuid.UUID
 	Slot     GameSlot
 	TeamID   uuid.UUID
+	Seed     *int
 }
 
 // Winner returns the team that won a resolved game. COMPLETED picks the higher
@@ -214,68 +217,103 @@ type Advancement struct {
 // side. A draw (which v1 play forbids but Validate permits) falls back to side
 // B deterministically; Loser is its complement. Everything else, including
 // IN_PROGRESS and BYE's bye side, has no winner.
-func Winner(g Game) (uuid.UUID, bool) {
+func WinnerSide(g Game) (Side, bool) {
 	switch g.Status {
 	case GameStatusCompleted:
 		if g.ScoreA == nil || g.ScoreB == nil {
-			return uuid.UUID{}, false
+			return Side{}, false
 		}
+		if g.Phase == GamePhasePlayoff && *g.ScoreA == *g.ScoreB {
+			return Side{}, false
+		}
+		side := g.SideB
 		if *g.ScoreA > *g.ScoreB {
-			return sideTeam(g.SideA)
+			side = g.SideA
 		}
-		return sideTeam(g.SideB)
+		if !side.Real() {
+			return Side{}, false
+		}
+		return side, true
 	case GameStatusForfeit:
 		if g.ForfeitSide == nil {
-			return uuid.UUID{}, false
+			return Side{}, false
 		}
+		side := g.SideA
 		if *g.ForfeitSide == GameSlotA {
-			return sideTeam(g.SideB)
+			side = g.SideB
+		} else if *g.ForfeitSide != GameSlotB {
+			return Side{}, false
 		}
-		if *g.ForfeitSide == GameSlotB {
-			return sideTeam(g.SideA)
+		if !side.Real() {
+			return Side{}, false
 		}
-		return uuid.UUID{}, false
+		return side, true
 	case GameStatusBye:
 		if g.SideA.Real() {
-			return *g.SideA.TeamID, true
+			return g.SideA, true
 		}
-		return sideTeam(g.SideB)
+		if g.SideB.Real() {
+			return g.SideB, true
+		}
+		return Side{}, false
 	default:
+		return Side{}, false
+	}
+}
+
+func Winner(g Game) (uuid.UUID, bool) {
+	side, ok := WinnerSide(g)
+	if !ok {
 		return uuid.UUID{}, false
 	}
+	return sideTeam(side)
 }
 
 // Loser returns the team that lost a resolved game. COMPLETED picks the lower
 // score (the complement of Winner on a draw), FORFEIT picks the forfeiting
 // side, and everything else has no loser.
-func Loser(g Game) (uuid.UUID, bool) {
+func LoserSide(g Game) (Side, bool) {
 	switch g.Status {
 	case GameStatusCompleted:
 		if g.ScoreA == nil || g.ScoreB == nil {
-			return uuid.UUID{}, false
+			return Side{}, false
 		}
-		if *g.ScoreA < *g.ScoreB {
-			return sideTeam(g.SideA)
+		if g.Phase == GamePhasePlayoff && *g.ScoreA == *g.ScoreB {
+			return Side{}, false
 		}
+		side := g.SideA
 		if *g.ScoreB < *g.ScoreA {
-			return sideTeam(g.SideB)
+			side = g.SideB
 		}
-		// Draw: Winner picked B, so the loser is A.
-		return sideTeam(g.SideA)
+		if !side.Real() {
+			return Side{}, false
+		}
+		return side, true
 	case GameStatusForfeit:
 		if g.ForfeitSide == nil {
-			return uuid.UUID{}, false
+			return Side{}, false
 		}
-		if *g.ForfeitSide == GameSlotA {
-			return sideTeam(g.SideA)
-		}
+		side := g.SideA
 		if *g.ForfeitSide == GameSlotB {
-			return sideTeam(g.SideB)
+			side = g.SideB
+		} else if *g.ForfeitSide != GameSlotA {
+			return Side{}, false
 		}
-		return uuid.UUID{}, false
+		if !side.Real() {
+			return Side{}, false
+		}
+		return side, true
 	default:
+		return Side{}, false
+	}
+}
+
+func Loser(g Game) (uuid.UUID, bool) {
+	side, ok := LoserSide(g)
+	if !ok {
 		return uuid.UUID{}, false
 	}
+	return sideTeam(side)
 }
 
 // Advancements returns the slot fills produced by a game's result: the winner
@@ -290,18 +328,20 @@ func Advancements(g Game) []Advancement {
 	}
 
 	var fills []Advancement
-	if winner, ok := Winner(g); ok && g.NextGameID != nil && g.NextGameSlot != nil {
+	if winner, ok := WinnerSide(g); ok && g.NextGameID != nil && g.NextGameSlot != nil {
 		fills = append(fills, Advancement{
 			TargetID: *g.NextGameID,
 			Slot:     *g.NextGameSlot,
-			TeamID:   winner,
+			TeamID:   *winner.TeamID,
+			Seed:     winner.Seed,
 		})
 	}
-	if loser, ok := Loser(g); ok && g.LoserNextGameID != nil && g.LoserNextGameSlot != nil {
+	if loser, ok := LoserSide(g); ok && g.LoserNextGameID != nil && g.LoserNextGameSlot != nil {
 		fills = append(fills, Advancement{
 			TargetID: *g.LoserNextGameID,
 			Slot:     *g.LoserNextGameSlot,
-			TeamID:   loser,
+			TeamID:   *loser.TeamID,
+			Seed:     loser.Seed,
 		})
 	}
 	return fills
@@ -314,6 +354,7 @@ type SlotChange struct {
 	TargetID uuid.UUID
 	Slot     GameSlot
 	TeamID   *uuid.UUID
+	Seed     *int
 }
 
 // ResolveSlotChanges returns the downstream slot mutations for a game's new
@@ -355,13 +396,14 @@ func ResolveSlotChanges(bracket []Game, updated Game) []SlotChange {
 		target uuid.UUID
 		slot   GameSlot
 		team   uuid.UUID
+		seed   *int
 	}
 	var fills []fill
-	if winner, ok := Winner(updated); ok && updated.NextGameID != nil && updated.NextGameSlot != nil {
-		fills = append(fills, fill{target: *updated.NextGameID, slot: *updated.NextGameSlot, team: winner})
+	if winner, ok := WinnerSide(updated); ok && updated.NextGameID != nil && updated.NextGameSlot != nil {
+		fills = append(fills, fill{target: *updated.NextGameID, slot: *updated.NextGameSlot, team: *winner.TeamID, seed: winner.Seed})
 	}
-	if loser, ok := Loser(updated); ok && updated.LoserNextGameID != nil && updated.LoserNextGameSlot != nil {
-		fills = append(fills, fill{target: *updated.LoserNextGameID, slot: *updated.LoserNextGameSlot, team: loser})
+	if loser, ok := LoserSide(updated); ok && updated.LoserNextGameID != nil && updated.LoserNextGameSlot != nil {
+		fills = append(fills, fill{target: *updated.LoserNextGameID, slot: *updated.LoserNextGameSlot, team: *loser.TeamID, seed: loser.Seed})
 	}
 
 	var changes []SlotChange
@@ -375,7 +417,7 @@ func ResolveSlotChanges(bracket []Game, updated Game) []SlotChange {
 			continue
 		}
 		team := f.team
-		changes = append(changes, SlotChange{TargetID: f.target, Slot: f.slot, TeamID: &team})
+		changes = append(changes, SlotChange{TargetID: f.target, Slot: f.slot, TeamID: &team, Seed: f.seed})
 	}
 	return changes
 }

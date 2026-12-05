@@ -163,7 +163,7 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 	// concurrent generate/edit/finalize cannot keep operating on the old
 	// roster snapshot. The condition also re-checks FINALIZED inside the
 	// transaction.
-	eventItem := d.eventScheduleUpdate(participation.EventID, eventScheduleCondition(expectedEventVersion), "SET Version = Version + :one", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(participation.EventID, eventScheduleCondition(expectedEventVersion).And(qualifyingUnlockedCondition()), "SET Version = Version + :one", map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -195,6 +195,10 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
 			if cancellationFailed(reasons, 2) {
+				if d.playoffMarkerSet(ctx, participation.EventID) {
+					return teams.NewQualifyingLockedError(
+						fmt.Sprintf("Event %q qualifying field is locked once a playoff bracket exists", participation.EventID), err)
+				}
 				return teams.NewVersionConflictError(
 					fmt.Sprintf("Event %q participation changed concurrently", participation.EventID), err)
 			}
@@ -335,7 +339,7 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 	participationExpr := exprMustBuild(expression.NewBuilder().
 		WithCondition(expression.Name("PK").AttributeExists()))
 
-	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedEventVersion), "SET Version = Version + :one", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedEventVersion).And(qualifyingUnlockedCondition()), "SET Version = Version + :one", map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -368,6 +372,10 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 					fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err)
 			}
 			if cancellationFailed(reasons, 2) {
+				if d.playoffMarkerSet(ctx, eventID) {
+					return teams.NewQualifyingLockedError(
+						fmt.Sprintf("Event %q qualifying field is locked once a playoff bracket exists", eventID), err)
+				}
 				return teams.NewVersionConflictError(
 					fmt.Sprintf("Event %q participation changed concurrently", eventID), err)
 			}

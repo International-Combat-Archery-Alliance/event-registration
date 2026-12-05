@@ -1192,18 +1192,6 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 		}, nil
 	}
 
-	// A playoff game must produce a winner so the bracket can advance; a tie
-	// has no tiebreak field yet, so refuse it rather than pick a side.
-	if updated.Phase == games.GamePhasePlayoff &&
-		updated.Status == games.GameStatusCompleted &&
-		updated.ScoreA != nil && updated.ScoreB != nil &&
-		*updated.ScoreA == *updated.ScoreB {
-		return PutEventsV1EventIdGamesGameNoResult400JSONResponse{
-			Code:    InvalidBody,
-			Message: "Playoff games cannot end in a tie; record the tiebreak outcome",
-		}, nil
-	}
-
 	if updated.Phase == games.GamePhasePlayoff {
 		advances, champion, err := a.playoffAdvancements(ctx, updated)
 		if err != nil {
@@ -1578,6 +1566,10 @@ func sideToApiSide(s games.Side, names map[string]string) GameSide {
 		if name, ok := names[s.TeamID.String()]; ok {
 			side.TeamName = &name
 		}
+	}
+	if s.Seed != nil {
+		seed := *s.Seed
+		side.Seed = &seed
 	}
 	if s.AdvancedFrom != nil {
 		source := *s.AdvancedFrom

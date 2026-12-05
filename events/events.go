@@ -175,6 +175,19 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		}
 	}
 
+	// Once a bracket exists the qualifying order is frozen: tiebreakers and
+	// field size feed the seed/placement ranking, so changing them after
+	// generation would silently reinterpret the bracket.
+	if existingEvent.PlayoffGeneration > 0 {
+		if !sameIntPointer(event.PlayoffFieldSize, existingEvent.PlayoffFieldSize) ||
+			!sameTiebreakOrder(event.Tiebreakers, existingEvent.Tiebreakers) {
+			err := NewFinalizePreconditionError("tiebreakers and playoff field size are locked once a playoff bracket exists", nil)
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+	}
+
 	// Finalization is permanent for result-affecting metadata in this version.
 	// Body-only updates remain available for things like a name or media fix,
 	// but tiebreakers and playoff field size are part of the locked
