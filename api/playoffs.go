@@ -108,10 +108,26 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	// snapshot. From this point on every qualifying write is structurally
 	// refused, so the strongly-consistent read below is the final standings:
 	// nothing can change the seeds between that read and the bracket write.
+	granted, committed := false, false
+	defer func() {
+		if !granted || committed {
+			return
+		}
+		rollbackCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			2*time.Second,
+		)
+		defer cancel()
+		if rollbackErr := a.db.AbortPlayoffWrite(rollbackCtx, event.ID); rollbackErr != nil {
+			logger.Error("Failed to clear the playoff marker after a generation failure", "error", rollbackErr)
+		}
+	}()
+
 	epoch, err := a.db.BeginPlayoffWrite(ctx, event.ID, event.Version)
 	if err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
+	granted = true
 
 	seeds, names, existing, err := a.loadPlayoffSeedInputs(ctx, event, fieldSize, true)
 	if err != nil {
@@ -166,6 +182,7 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 			return a.playoffGenerateErrorResponse(span, logger, err), nil
 		}
 	}
+	committed = true
 
 	// The names map fetched above already covers every bracket team, so the
 	// response conversion reuses it.

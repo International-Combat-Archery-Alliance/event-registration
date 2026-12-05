@@ -1268,8 +1268,13 @@ func gameErrorStatus(err error) (int, string) {
 		case games.REASON_INVALID_TIEBREAKER, games.REASON_TIMEOUT, games.REASON_FAILED_TO_WRITE,
 			games.REASON_FAILED_TO_FETCH, games.REASON_FAILED_TO_TRANSLATE_TO_DB_MODEL:
 			return 500, "Internal error"
-		default:
+		case games.REASON_INVALID_GAME_PHASE, games.REASON_INVALID_GAME_STATUS,
+			games.REASON_INVALID_GAME_RESULT, games.REASON_INVALID_SCHEDULE:
 			return 400, gameErr.Message
+		case games.REASON_GAME_ALREADY_EXISTS:
+			return 409, gameErr.Message
+		default:
+			return 500, "Internal error"
 		}
 	}
 

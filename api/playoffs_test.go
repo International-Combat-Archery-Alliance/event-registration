@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -1256,4 +1257,64 @@ func TestPlayoffsGenerateRefusalDoesNotTakeMarker(t *testing.T) {
 		t.Fatalf("unexpected response type: %T", resp)
 	}
 	assert.False(t, granted, "a refused generate must not take the permanent playoff marker")
+}
+
+func TestPlayoffsGenerateRollsBackMarkerOnWriteFailure(t *testing.T) {
+	eventID := uuid.New()
+	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	existing := []games.Game{
+		completedQualifyingGame(eventID, 1, 1, 1, teamIDs[0], teamIDs[1], 10, 5),
+		completedQualifyingGame(eventID, 2, 1, 2, teamIDs[0], teamIDs[2], 10, 5),
+		completedQualifyingGame(eventID, 3, 2, 1, teamIDs[1], teamIDs[2], 10, 5),
+	}
+	granted, aborted := false, false
+	mock := &mockDB{
+		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+		},
+		ListParticipationsForEventFunc: func(ctx context.Context, id uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, teamIDs), nil
+		},
+		ListParticipationsForEventConsistentFunc: func(ctx context.Context, id uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, teamIDs), nil
+		},
+		ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+			return existing, nil
+		},
+		ListGamesForEventConsistentFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+			return existing, nil
+		},
+		BeginPlayoffWriteFunc: func(ctx context.Context, id uuid.UUID, expectedVersion int) (int, error) {
+			granted = true
+			return expectedVersion + 1, nil
+		},
+		AbortPlayoffWriteFunc: func(ctx context.Context, id uuid.UUID) error {
+			aborted = true
+			return nil
+		},
+		ReserveGameNumbersFunc: func(ctx context.Context, id uuid.UUID, expectedVersion int, lastGameNo int) (int, error) {
+			return expectedVersion + 1, nil
+		},
+		CreateGamesFunc: func(ctx context.Context, id uuid.UUID, epochVersion int, gameList []games.Game) error {
+			return errors.New("write failed")
+		},
+		GetTeamFunc: testTeamNames(),
+	}
+
+	resp, err := gamesTestAPI(mock).PostEventsV1EventIdPlayoffsGenerate(
+		gamesCtx(),
+		PostEventsV1EventIdPlayoffsGenerateRequestObject{
+			EventId: eventID,
+			Body:    &PlayoffGenerateRequest{Type: SINGLEELIMINATION},
+		},
+	)
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case PostEventsV1EventIdPlayoffsGenerate500JSONResponse:
+		assert.Equal(t, InternalError, r.Code)
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
+	assert.True(t, granted)
+	assert.True(t, aborted, "a failed write must clear the permanent playoff marker")
 }

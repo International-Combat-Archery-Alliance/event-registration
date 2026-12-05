@@ -229,6 +229,12 @@ type Repository interface {
 	// once it exists, no qualifying schedule write can pass its condition.
 	BeginPlayoffWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
 
+	// AbortPlayoffWrite clears the playoff marker after a generation failure
+	// that occurred before the bracket was fully written. It is best-effort:
+	// an already-cleared or finalized event is left alone. A retry after a
+	// partial write sweeps the unplayed rows and regenerates the bracket.
+	AbortPlayoffWrite(ctx context.Context, eventID uuid.UUID) error
+
 	// ReserveGameNumbers advances the EVENT item's LastGameNo high-water mark
 	// to lastGameNo (never backwards) and increments Version when
 	// expectedVersion still matches. Mints are exact and never recycled after

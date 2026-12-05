@@ -718,7 +718,42 @@ func (d *DB) BeginPlayoffWrite(ctx context.Context, eventID uuid.UUID, expectedV
 	return expectedVersion + 1, nil
 }
 
-// ReserveGameNumbers advances the event's LastGameNo high-water mark and bumps
+func (d *DB) AbortPlayoffWrite(ctx context.Context, eventID uuid.UUID) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	condition := expression.Name("PlayoffGeneration").AttributeExists().
+		And(expression.Name("Status").AttributeNotExists().
+			Or(expression.Name("Status").NotEqual(expression.Value(string(events.EventStatusFinalized)))))
+	cond := exprMustBuild(expression.NewBuilder().WithCondition(condition))
+	values := cond.Values()
+	values[":one"] = &types.AttributeValueMemberN{Value: "1"}
+
+	_, err := d.dynamoClient.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: aws.String(d.tableName),
+		Key: map[string]types.AttributeValue{
+			"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
+			"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
+		},
+		UpdateExpression:          aws.String("REMOVE PlayoffGeneration ADD Version :one"),
+		ConditionExpression:       cond.Condition(),
+		ExpressionAttributeNames:  cond.Names(),
+		ExpressionAttributeValues: values,
+	})
+	if err != nil {
+		var conditionFailed *types.ConditionalCheckFailedException
+		if errors.As(err, &conditionFailed) {
+			// Already aborted, or the event finalized and must stay locked.
+			return nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return games.NewTimeoutError("AbortPlayoffWrite timed out")
+		}
+		return games.NewFailedToWriteError("Failed to clear the playoff marker", err)
+	}
+	return nil
+}
+
 // Version in one transaction, conditional on the expected Version. The
 // high-water mark never moves backwards, so deleted game numbers are never
 // reissued. It returns the new event Version.

@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,7 +181,7 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	// generation would silently reinterpret the bracket.
 	if existingEvent.PlayoffGeneration > 0 {
 		if !sameIntPointer(event.PlayoffFieldSize, existingEvent.PlayoffFieldSize) ||
-			!sameTiebreakOrder(event.Tiebreakers, existingEvent.Tiebreakers) {
+			!slices.Equal(event.Tiebreakers, existingEvent.Tiebreakers) {
 			err := NewFinalizePreconditionError("tiebreakers and playoff field size are locked once a playoff bracket exists", nil)
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -194,7 +195,7 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	// competitive record.
 	if existingStatus == EventStatusFinalized {
 		if !sameIntPointer(event.PlayoffFieldSize, existingEvent.PlayoffFieldSize) ||
-			!sameTiebreakOrder(event.Tiebreakers, existingEvent.Tiebreakers) {
+			!slices.Equal(event.Tiebreakers, existingEvent.Tiebreakers) {
 			err := NewFinalizePreconditionError("finalized events cannot change tiebreakers or playoff field size", nil)
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -299,16 +300,4 @@ func sameIntPointer(a, b *int) bool {
 		return a == b
 	}
 	return *a == *b
-}
-
-func sameTiebreakOrder(a, b games.TiebreakOrder) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
