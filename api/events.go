@@ -291,12 +291,13 @@ func eventToApiEvent(event events.Event) (Event, error) {
 			NumRosteredPlayers: event.NumRosteredPlayers,
 			NumTotalPlayers:    event.NumTotalPlayers,
 		},
-		RulesDocLink:   event.RulesDocLink,
-		ImageName:      event.ImageName,
-		Media:          eventMediaToApiMedia(event.Media),
-		Status:         &apiStatus,
-		Tiebreakers:    tiebreakersToApi(event.Tiebreakers),
-		ChampionTeamId: event.ChampionTeamID,
+		RulesDocLink:     event.RulesDocLink,
+		ImageName:        event.ImageName,
+		Media:            eventMediaToApiMedia(event.Media),
+		Status:           &apiStatus,
+		Tiebreakers:      tiebreakersToApi(event.Tiebreakers),
+		ChampionTeamId:   event.ChampionTeamID,
+		PlayoffFieldSize: event.PlayoffFieldSize,
 	}, nil
 }
 
@@ -340,6 +341,13 @@ func (a *API) apiEventToEvent(event Event) (events.Event, error) {
 		return events.Event{}, err
 	}
 
+	if event.PlayoffFieldSize != nil {
+		n := *event.PlayoffFieldSize
+		if n < minPlayoffTeams || n > maxPlayoffTeams {
+			return events.Event{}, fmt.Errorf("playoff field size must be between %d and %d", minPlayoffTeams, maxPlayoffTeams)
+		}
+	}
+
 	return events.Event{
 		ID:                    *event.Id,
 		Version:               *event.Version,
@@ -357,11 +365,12 @@ func (a *API) apiEventToEvent(event Event) (events.Event, error) {
 			Min: event.AllowedTeamSizeRange.Min,
 			Max: event.AllowedTeamSizeRange.Max,
 		},
-		RulesDocLink: event.RulesDocLink,
-		ImageName:    event.ImageName,
-		Media:        media,
-		Status:       status,
-		Tiebreakers:  tiebreakers,
+		RulesDocLink:     event.RulesDocLink,
+		ImageName:        event.ImageName,
+		Media:            media,
+		Status:           status,
+		Tiebreakers:      tiebreakers,
+		PlayoffFieldSize: event.PlayoffFieldSize,
 	}, nil
 }
 

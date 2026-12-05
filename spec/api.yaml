@@ -1086,6 +1086,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /events/v1/{eventId}/bracket/projection:
+    get:
+      operationId: GetEventsV1EventIdBracketProjection
+      summary: Project the playoff bracket from current standings
+      description: Public, read-only projection of the single-elimination bracket from the current qualifying standings. Uses the event's playoff field size and only resolved qualifying results. Returns no games when the field size is unset or fewer than that many teams have played. Never writes a bracket.
+      security: []
+      parameters:
+        - name: eventId
+          in: path
+          description: ID of the event
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: The projected bracket. Games are empty when the event has no playoff field size or not enough teams have qualifying results.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bracket'
+        '404':
+          description: Event not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unknown server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /events/v1/{eventId}/standings:
     get:
       operationId: GetEventsV1EventIdStandings
@@ -1639,6 +1673,13 @@ components:
           description: Ordered tiebreak keys for standings and Swiss pairing (D34). Omitted or empty means the default NET, WINS, PF, NAME.
           items:
             $ref: '#/components/schemas/Tiebreaker'
+        playoffFieldSize:
+          type: integer
+          minimum: 3
+          maximum: 16
+          nullable: true
+          description: Number of teams that qualify for the single-elimination playoff bracket. Null means unset; public projections are hidden until it is set.
+          example: 8
         rulesDocLink:
           type: string
           maxLength: 500

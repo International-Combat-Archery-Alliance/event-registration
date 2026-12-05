@@ -124,6 +124,14 @@ func TestPlayoffsGenerateSeedsFromPostMarkerConsistentRead(t *testing.T) {
 		completedQualifyingGame(eventID, 2, 1, 2, teamIDs[0], teamIDs[2], 10, 5),
 		completedQualifyingGame(eventID, 3, 2, 1, teamIDs[1], teamIDs[2], 10, 5),
 	}
+	// The eventual pre-flight read sees the opposite order. It is only used
+	// for fast refusal; the bracket must be built from the fresh consistent
+	// snapshot taken after the marker.
+	stale := []games.Game{
+		completedQualifyingGame(eventID, 10, 1, 1, teamIDs[2], teamIDs[0], 10, 5),
+		completedQualifyingGame(eventID, 11, 1, 2, teamIDs[2], teamIDs[1], 10, 5),
+		completedQualifyingGame(eventID, 12, 2, 1, teamIDs[1], teamIDs[0], 10, 5),
+	}
 
 	var calls []string
 	var created []games.Game
@@ -131,13 +139,17 @@ func TestPlayoffsGenerateSeedsFromPostMarkerConsistentRead(t *testing.T) {
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
 		},
+		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			calls = append(calls, "participations-eventual")
+			return confirmedParticipations(eventID, teamIDs), nil
+		},
 		ListParticipationsForEventConsistentFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			calls = append(calls, "participations")
 			return confirmedParticipations(eventID, teamIDs), nil
 		},
 		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 			calls = append(calls, "games-eventual")
-			return nil, nil
+			return stale, nil
 		},
 		ListGamesForEventConsistentFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 			calls = append(calls, "games-consistent")
@@ -180,13 +192,26 @@ func TestPlayoffsGenerateSeedsFromPostMarkerConsistentRead(t *testing.T) {
 	assert.Equal(t, teamIDs[1], *semi.SideA.TeamID)
 	assert.Equal(t, teamIDs[2], *semi.SideB.TeamID)
 
-	// The marker epoch is granted BEFORE any snapshot is taken, and the
-	// snapshot comes from the strongly-consistent read: the handler never
-	// touches the eventually-consistent list.
-	assert.Equal(t, "marker", calls[0], "the playoff marker must precede the seed snapshot")
-	assert.NotContains(t, calls, "games-eventual")
-	assert.Contains(t, calls, "games-consistent")
-	assert.Contains(t, calls, "participations")
+	// The marker epoch is granted AFTER the cheap pre-flight validation but
+	// BEFORE the authoritative consistent snapshot. The eventual read is only
+	// for fast refusal; the bracket seeds come from the consistent read.
+	markerIndex, consistentIndex := -1, -1
+	for i, call := range calls {
+		switch call {
+		case "marker":
+			if markerIndex == -1 {
+				markerIndex = i
+			}
+		case "games-consistent":
+			if consistentIndex == -1 {
+				consistentIndex = i
+			}
+		}
+	}
+	require.NotEqual(t, -1, markerIndex, "the playoff marker must be taken")
+	require.NotEqual(t, -1, consistentIndex, "the authoritative snapshot must be consistent")
+	assert.Less(t, markerIndex, consistentIndex, "the marker must precede the consistent seed snapshot")
+	assert.Contains(t, calls, "games-eventual", "the pre-flight read guards against a refused generate taking the marker")
 }
 
 func TestPlayoffsGenerateRejections(t *testing.T) {
@@ -1057,4 +1082,178 @@ func TestGetBracketUnknownEvent(t *testing.T) {
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
+}
+
+func TestProjectedBracket(t *testing.T) {
+	eventID := uuid.New()
+	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+	fieldSize := 4
+	existing := []games.Game{
+		completedQualifyingGame(eventID, 1, 1, 1, teamIDs[0], teamIDs[1], 10, 5),
+		completedQualifyingGame(eventID, 2, 1, 2, teamIDs[2], teamIDs[3], 10, 5),
+	}
+
+	newMock := func(status events.EventStatus, size *int, gamesList []games.Game) *mockDB {
+		return &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				event := gamesTestEvent(eventID, status, -time.Hour)
+				event.PlayoffFieldSize = size
+				return event, nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+				return gamesList, nil
+			},
+			ListParticipationsForEventFunc: func(ctx context.Context, id uuid.UUID) ([]teams.Participation, error) {
+				return confirmedParticipations(eventID, teamIDs), nil
+			},
+			GetTeamFunc: testTeamNames(),
+		}
+	}
+
+	t.Run("projects the configured field from current results", func(t *testing.T) {
+		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, &fieldSize, existing)).
+			GetEventsV1EventIdBracketProjection(gamesCtx(), GetEventsV1EventIdBracketProjectionRequestObject{EventId: eventID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdBracketProjection200JSONResponse:
+			require.Len(t, r.Games, 4, "four seeds make two semifinals, a final, and a third-place game")
+			for _, g := range r.Games {
+				assert.Equal(t, PLAYOFF, g.Phase)
+			}
+			assert.Nil(t, r.ChampionTeamId)
+			assert.Empty(t, r.Placement)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("hides when the field size is unset", func(t *testing.T) {
+		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, nil, existing)).
+			GetEventsV1EventIdBracketProjection(gamesCtx(), GetEventsV1EventIdBracketProjectionRequestObject{EventId: eventID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdBracketProjection200JSONResponse:
+			assert.Empty(t, r.Games)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("hides until enough teams have played", func(t *testing.T) {
+		short := []games.Game{
+			completedQualifyingGame(eventID, 1, 1, 1, teamIDs[0], teamIDs[1], 10, 5),
+		}
+		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, &fieldSize, short)).
+			GetEventsV1EventIdBracketProjection(gamesCtx(), GetEventsV1EventIdBracketProjectionRequestObject{EventId: eventID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdBracketProjection200JSONResponse:
+			assert.Empty(t, r.Games)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("hides outside IN_PROGRESS", func(t *testing.T) {
+		resp, err := gamesTestAPI(newMock(events.EventStatusOpened, &fieldSize, existing)).
+			GetEventsV1EventIdBracketProjection(gamesCtx(), GetEventsV1EventIdBracketProjectionRequestObject{EventId: eventID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdBracketProjection200JSONResponse:
+			assert.Empty(t, r.Games)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+}
+
+func TestPlayoffsGenerateUsesEventFieldSize(t *testing.T) {
+	eventID := uuid.New()
+	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+	existing := []games.Game{
+		completedQualifyingGame(eventID, 1, 1, 1, teamIDs[0], teamIDs[1], 10, 5),
+		completedQualifyingGame(eventID, 2, 1, 2, teamIDs[2], teamIDs[3], 10, 5),
+	}
+	fieldSize := 3
+	var created []games.Game
+	mock := &mockDB{
+		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+			event := gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour)
+			event.PlayoffFieldSize = &fieldSize
+			return event, nil
+		},
+		ListParticipationsForEventFunc: func(ctx context.Context, id uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, teamIDs), nil
+		},
+		ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+			return existing, nil
+		},
+		BeginPlayoffWriteFunc: func(ctx context.Context, id uuid.UUID, expectedVersion int) (int, error) {
+			return expectedVersion + 1, nil
+		},
+		ReserveGameNumbersFunc: func(ctx context.Context, id uuid.UUID, expectedVersion int, lastGameNo int) (int, error) {
+			return expectedVersion + 1, nil
+		},
+		CreateGamesFunc: func(ctx context.Context, id uuid.UUID, epochVersion int, gameList []games.Game) error {
+			created = gameList
+			return nil
+		},
+		GetTeamFunc: testTeamNames(),
+	}
+
+	resp, err := gamesTestAPI(mock).PostEventsV1EventIdPlayoffsGenerate(
+		gamesCtx(),
+		PostEventsV1EventIdPlayoffsGenerateRequestObject{
+			EventId: eventID,
+			Body:    &PlayoffGenerateRequest{Type: SINGLEELIMINATION},
+		},
+	)
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case PostEventsV1EventIdPlayoffsGenerate200JSONResponse:
+		require.Len(t, r.Games, 3, "the event field size trims the field to three seeds")
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
+	require.Len(t, created, 3)
+}
+
+func TestPlayoffsGenerateRefusalDoesNotTakeMarker(t *testing.T) {
+	eventID := uuid.New()
+	a, b := uuid.New(), uuid.New()
+	existing := []games.Game{scheduledGame(eventID, 1, 1, 1, a, b)}
+	granted := false
+
+	mock := &mockDB{
+		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+		},
+		ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
+			return existing, nil
+		},
+		ListParticipationsForEventFunc: func(ctx context.Context, id uuid.UUID) ([]teams.Participation, error) {
+			return confirmedParticipations(eventID, []uuid.UUID{a, b}), nil
+		},
+		BeginPlayoffWriteFunc: func(ctx context.Context, id uuid.UUID, expectedVersion int) (int, error) {
+			granted = true
+			return expectedVersion + 1, nil
+		},
+		GetTeamFunc: testTeamNames(),
+	}
+
+	resp, err := gamesTestAPI(mock).PostEventsV1EventIdPlayoffsGenerate(
+		gamesCtx(),
+		PostEventsV1EventIdPlayoffsGenerateRequestObject{
+			EventId: eventID,
+			Body:    &PlayoffGenerateRequest{Type: SINGLEELIMINATION},
+		},
+	)
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case PostEventsV1EventIdPlayoffsGenerate409JSONResponse:
+		assert.Equal(t, Conflict, r.Code)
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
+	assert.False(t, granted, "a refused generate must not take the permanent playoff marker")
 }

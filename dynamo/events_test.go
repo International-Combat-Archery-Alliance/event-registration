@@ -63,6 +63,7 @@ func TestCreateEvent(t *testing.T) {
 	t.Run("successfully create an event and verify data", func(t *testing.T) {
 		resetTable(ctx)
 		tz, _ := time.LoadLocation("America/Chicago")
+		playoffFieldSize := 8
 		event := events.Event{
 			ID:   uuid.New(),
 			Name: "Test Event",
@@ -86,6 +87,7 @@ func TestCreateEvent(t *testing.T) {
 			NumRosteredPlayers:    50,
 			NumTotalPlayers:       60,
 			RulesDocLink:          ptr.String("https://example.com/rules"),
+			PlayoffFieldSize:      &playoffFieldSize,
 			Version:               1,
 		}
 
@@ -124,6 +126,7 @@ func TestCreateEvent(t *testing.T) {
 		assert.Equal(t, event.NumRosteredPlayers, savedEvent.NumRosteredPlayers)
 		assert.Equal(t, event.NumTotalPlayers, savedEvent.NumTotalPlayers)
 		assert.Equal(t, event.RulesDocLink, savedEvent.RulesDocLink)
+		assert.Equal(t, event.PlayoffFieldSize, savedEvent.PlayoffFieldSize)
 		assert.Equal(t, event.Version, savedEvent.Version)
 	})
 }
@@ -471,6 +474,7 @@ func TestUpdateEvent(t *testing.T) {
 		assert.Equal(t, event.NumRosteredPlayers, savedEvent.NumRosteredPlayers)
 		assert.Equal(t, event.NumTotalPlayers, savedEvent.NumTotalPlayers)
 		assert.Equal(t, event.RulesDocLink, savedEvent.RulesDocLink)
+		assert.Equal(t, event.PlayoffFieldSize, savedEvent.PlayoffFieldSize)
 		assert.Equal(t, event.Version, savedEvent.Version)
 	})
 }

@@ -87,6 +87,13 @@ func (a *API) GetEventsV1EventIdTeams(ctx context.Context, request GetEventsV1Ev
 			}, nil
 		}
 
+		// This endpoint is public. Keep the roster snapshot, roster size, and
+		// captain identity out of the response even if the stored rows gain
+		// them later; the public page only needs the team summary and colors.
+		apiParticipation.RosterSnapshot = nil
+		apiParticipation.RosterSizeAtEvent = 0
+		apiTeam.CaptainPlayerId = nil
+
 		respTeams = append(respTeams, EventTeam{Participation: apiParticipation, Team: apiTeam})
 	}
 

@@ -58,6 +58,11 @@ type Event struct {
 	// the qualifying schedule permanently immutable once a bracket exists. It
 	// is an internal counter carried on the event item, not an API field.
 	PlayoffGeneration int
+	// PlayoffFieldSize is the number of teams the admin intends to seed into
+	// the single-elimination bracket. Nil means "not configured": the public
+	// projection stays hidden and generation falls back to every qualified
+	// team (up to the 16-team cap).
+	PlayoffFieldSize *int
 }
 
 type EventMediaType string
@@ -170,6 +175,20 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		}
 	}
 
+	// Finalization is permanent for result-affecting metadata in this version.
+	// Body-only updates remain available for things like a name or media fix,
+	// but tiebreakers and playoff field size are part of the locked
+	// competitive record.
+	if existingStatus == EventStatusFinalized {
+		if !sameIntPointer(event.PlayoffFieldSize, existingEvent.PlayoffFieldSize) ||
+			!sameTiebreakOrder(event.Tiebreakers, existingEvent.Tiebreakers) {
+			err := NewFinalizePreconditionError("finalized events cannot change tiebreakers or playoff field size", nil)
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+	}
+
 	// Finalize is a precondition, not just a status flip: an event may only
 	// be locked once every game is settled. Re-patching an already FINALIZED
 	// event keeps working without the check so legacy/backfilled rows that
@@ -216,6 +235,7 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		Tiebreakers:        event.Tiebreakers,
 		ChampionTeamID:     existingEvent.ChampionTeamID,
 		PlayoffGeneration:  existingEvent.PlayoffGeneration,
+		PlayoffFieldSize:   event.PlayoffFieldSize,
 	}
 
 	err = repo.UpdateEvent(ctx, updatedEvent)
@@ -259,4 +279,23 @@ func validateFinalizePrecondition(storedGames []games.Game) error {
 		), nil)
 	}
 	return nil
+}
+
+func sameIntPointer(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func sameTiebreakOrder(a, b games.TiebreakOrder) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
