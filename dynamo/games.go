@@ -141,7 +141,7 @@ func matchFormatFromDynamo(targetScore, timeLimitSeconds *int, notes *string) *g
 }
 
 // outcomePtrToStringPtr writes a feed outcome only when it is explicit: the
-// zero value is the backwards-compatible WINNER default and stays absent.
+// zero value means WINNER and stays absent.
 func outcomePtrToStringPtr(outcome games.GameFeedOutcome) *string {
 	if outcome == "" {
 		return nil

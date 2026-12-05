@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sort"
 	"time"
 
@@ -16,11 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-const (
-	maxPlayoffTeams   = 16
-	minPlayoffTeams   = 3
-	playoffLockedText = "Qualifying games are locked once a playoff bracket exists"
-)
+const playoffLockedText = "Qualifying games are locked once a playoff bracket exists"
 
 // PostEventsV1EventIdPlayoffsGenerate generates (or replaces) the event's
 // single-elimination bracket from the qualified standings.
@@ -74,10 +71,12 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	}
 	if request.Body.NumTeams != nil {
 		n := *request.Body.NumTeams
-		if n < minPlayoffTeams || n > maxPlayoffTeams {
+		// OpenAPI bounds this over HTTP; handler callers also rely on the
+		// domain response, so keep the check here.
+		if n < games.MinPlayoffTeams || n > games.MaxPlayoffTeams {
 			return PostEventsV1EventIdPlayoffsGenerate400JSONResponse{
 				Code:    InvalidBody,
-				Message: fmt.Sprintf("numTeams must be between %d and %d", minPlayoffTeams, maxPlayoffTeams),
+				Message: fmt.Sprintf("numTeams must be between %d and %d", games.MinPlayoffTeams, games.MaxPlayoffTeams),
 			}, nil
 		}
 	}
@@ -100,7 +99,7 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	// Validate the field before taking the permanent bracket marker. A normal
 	// refused generate (unresolved games, existing results, too few teams)
 	// must not leave the event permanently locked.
-	if _, _, _, err := a.loadPlayoffSeedInputs(ctx, event, fieldSize, false); err != nil {
+	if err := a.validatePlayoffGenerate(ctx, event, fieldSize); err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
 
@@ -129,7 +128,7 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	}
 	granted = true
 
-	seeds, names, existing, err := a.loadPlayoffSeedInputs(ctx, event, fieldSize, true)
+	seeds, names, existing, err := a.loadPlayoffSeedSnapshot(ctx, event, fieldSize)
 	if err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
@@ -141,8 +140,8 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	for i := range bracket {
 		bracket[i].MatchFormat = format
 	}
-	// The generator is unit-tested, but validate its output before storage:
-	// a malformed graph would poison every later result and bracket read.
+	// Validate the generated graph before persisting it: a malformed graph
+	// would poison every later result and bracket read.
 	if err := games.ValidateBracket(bracket); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -155,10 +154,10 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	}
 
 	next := nextGameNo(event.LastGameNo, existing)
-	if next+len(bracket)-1 > 9999 {
+	if next+len(bracket)-1 > games.MaxGameNo {
 		return PostEventsV1EventIdPlayoffsGenerate400JSONResponse{
 			Code:    InvalidBody,
-			Message: "No game numbers remain (max 9999)",
+			Message: fmt.Sprintf("No game numbers remain (max %d)", games.MaxGameNo),
 		}, nil
 	}
 	for i := range bracket {
@@ -261,8 +260,6 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 
 	champion := event.ChampionTeamID
 	if champion == nil {
-		// Belt-and-braces for rows written before the event mirror existed:
-		// the bracket itself is still authoritative.
 		if winner, ok := games.Champion(playoff); ok {
 			champion = &winner
 		}
@@ -404,7 +401,13 @@ func (a *API) GetEventsV1EventIdBracketProjection(ctx context.Context, request G
 	}
 	names := a.teamNames(ctx, teamIDs)
 
-	seeds, err := computeProjectedSeeds(event, stored, participations, names, event.PlayoffFieldSize)
+	seeds, err := games.ComputeProjectedSeeds(
+		stored,
+		games.StandingTeams(participations),
+		names,
+		event.Tiebreakers,
+		event.PlayoffFieldSize,
+	)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -415,7 +418,7 @@ func (a *API) GetEventsV1EventIdBracketProjection(ctx context.Context, request G
 			Message: "Failed to project bracket",
 		}, nil
 	}
-	if len(seeds) < minPlayoffTeams {
+	if len(seeds) < games.MinPlayoffTeams {
 		return GetEventsV1EventIdBracketProjection200JSONResponse{
 			Games:     []Game{},
 			Placement: []PlayoffPlacement{},
@@ -462,40 +465,64 @@ func (a *API) GetEventsV1EventIdBracketProjection(ctx context.Context, request G
 	}, nil
 }
 
-// loadPlayoffSeedInputs fetches the field, validates that the qualifying
-// schedule is settled, and returns the trimmed seed list. The pre-grant call
-// (consistent=false) exists so a normal refusal never takes the permanent
-// bracket marker; the post-grant call (consistent=true) is the authoritative
-// snapshot used for the bracket write.
-func (a *API) loadPlayoffSeedInputs(ctx context.Context, event events.Event, fieldSize *int, consistent bool) ([]uuid.UUID, map[string]string, []games.Game, error) {
-	var existing []games.Game
-	var participations []teams.Participation
-	var err error
-	if consistent {
-		existing, err = a.db.ListGamesForEventConsistent(ctx, event.ID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		participations, err = a.db.ListParticipationsForEventConsistent(ctx, event.ID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-	} else {
-		existing, err = a.db.ListGamesForEvent(ctx, event.ID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		participations, err = a.db.ListParticipationsForEvent(ctx, event.ID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
+// validatePlayoffGenerate checks that generation would produce a valid field
+// without taking the permanent bracket marker, so a normal refusal (unresolved
+// games, existing results, too few teams) never locks the event.
+func (a *API) validatePlayoffGenerate(ctx context.Context, event events.Event, fieldSize *int) error {
+	existing, participations, err := a.readPlayoffSeedInputs(ctx, event.ID, false)
+	if err != nil {
+		return err
 	}
+	_, _, err = a.plannedPlayoffField(ctx, event, existing, participations, fieldSize)
+	return err
+}
 
+// loadPlayoffSeedSnapshot is the authoritative post-grant read used for the
+// bracket write: every qualifying write is refused once the marker exists, so
+// this strongly-consistent snapshot cannot be raced.
+func (a *API) loadPlayoffSeedSnapshot(ctx context.Context, event events.Event, fieldSize *int) ([]uuid.UUID, map[string]string, []games.Game, error) {
+	existing, participations, err := a.readPlayoffSeedInputs(ctx, event.ID, true)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	seeds, names, err := a.plannedPlayoffField(ctx, event, existing, participations, fieldSize)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return seeds, names, existing, nil
+}
+
+func (a *API) readPlayoffSeedInputs(ctx context.Context, eventID uuid.UUID, consistent bool) ([]games.Game, []teams.Participation, error) {
+	if consistent {
+		existing, err := a.db.ListGamesForEventConsistent(ctx, eventID)
+		if err != nil {
+			return nil, nil, err
+		}
+		participations, err := a.db.ListParticipationsForEventConsistent(ctx, eventID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return existing, participations, nil
+	}
+	existing, err := a.db.ListGamesForEvent(ctx, eventID)
+	if err != nil {
+		return nil, nil, err
+	}
+	participations, err := a.db.ListParticipationsForEvent(ctx, eventID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return existing, participations, nil
+}
+
+// plannedPlayoffField applies generation's eligibility rules and derives the
+// seeded field from the fetched inputs.
+func (a *API) plannedPlayoffField(ctx context.Context, event events.Event, existing []games.Game, participations []teams.Participation, fieldSize *int) ([]uuid.UUID, map[string]string, error) {
 	if qualifyingUnresolved(existing) {
-		return nil, nil, nil, &conflictError{msg: "Resolve all qualifying games before generating the playoff bracket"}
+		return nil, nil, &conflictError{msg: "Resolve all qualifying games before generating the playoff bracket"}
 	}
 	if playoffHasResult(existing) {
-		return nil, nil, nil, &conflictError{msg: "Playoff bracket has results; generation refused"}
+		return nil, nil, &conflictError{msg: "Playoff bracket has results; generation refused"}
 	}
 
 	nameIDs := teamIDsInGames(existing)
@@ -506,109 +533,24 @@ func (a *API) loadPlayoffSeedInputs(ctx context.Context, event events.Event, fie
 
 	ranked, err := computeRankedQualifying(event, existing, participations, names)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	seeds, err := trimPlayoffSeeds(ranked, fieldSize)
+	seeds, err := games.TrimPlayoffSeeds(ranked, fieldSize)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return seeds, names, existing, nil
+	return seeds, names, nil
 }
 
-func trimPlayoffSeeds(ranked []games.RankedTeam, fieldSize *int) ([]uuid.UUID, error) {
-	seeds := make([]uuid.UUID, len(ranked))
-	for i, team := range ranked {
-		seeds[i] = team.TeamID
-	}
-
-	if fieldSize != nil {
-		n := *fieldSize
-		if n < minPlayoffTeams || n > maxPlayoffTeams {
-			return nil, &conflictError{
-				msg:        fmt.Sprintf("playoff field size must be between %d and %d", minPlayoffTeams, maxPlayoffTeams),
-				badRequest: true,
-			}
-		}
-		if n > len(seeds) {
-			return nil, &conflictError{
-				msg: fmt.Sprintf("Requested %d teams but only %d are qualified", n, len(seeds)),
-			}
-		}
-		seeds = seeds[:n]
-	} else if len(seeds) > maxPlayoffTeams {
-		return nil, &conflictError{
-			msg: fmt.Sprintf("More than %d teams qualified; set a playoff field size or specify numTeams between %d and %d", maxPlayoffTeams, minPlayoffTeams, maxPlayoffTeams),
-		}
-	}
-	if len(seeds) < minPlayoffTeams {
-		return nil, &conflictError{msg: "Not enough qualified teams"}
-	}
-	return seeds, nil
-}
-
-// computeProjectedSeeds orders the current qualifying standings for a live
-// bracket projection. Only teams that have actually played a resolved
-// qualifying game are eligible: a projection should reflect results, not the
-// alphabetical order of an untouched field.
-func computeProjectedSeeds(event events.Event, allGames []games.Game, participations []teams.Participation, names map[string]string, fieldSize *int) ([]uuid.UUID, error) {
-	if fieldSize == nil || *fieldSize < minPlayoffTeams || *fieldSize > maxPlayoffTeams {
-		return nil, nil
-	}
-
-	order, err := tiebreakOrderForEvent(event)
-	if err != nil {
-		return nil, err
-	}
-
-	standingTeams := make([]games.StandingTeam, 0, len(participations))
-	for _, p := range participations {
-		standingTeams = append(standingTeams, games.StandingTeam{TeamID: p.TeamID, Status: p.Status})
-	}
-	standings := games.ComputeStandings(allGames, standingTeams, names, order)
-
-	seeds := make([]uuid.UUID, 0, len(standings))
-	for _, s := range standings {
-		if s.DNS || s.GP == 0 {
-			continue
-		}
-		seeds = append(seeds, s.TeamID)
-	}
-
-	// Wait for enough teams to have played before showing a projected
-	// bracket: a partial field would change shape on every result.
-	if len(seeds) < *fieldSize {
-		return nil, nil
-	}
-	return seeds[:*fieldSize], nil
-}
-
-// computeRankedQualifying is the pure authority shared by generation and the
-// bracket read: it takes the participation list the caller already fetched and
-// the team-name join it already built.
+// computeRankedQualifying is the adapter shared by generation and the bracket
+// read: it validates the event's stored tiebreak order and delegates the
+// ranking to games.
 func computeRankedQualifying(event events.Event, allGames []games.Game, participations []teams.Participation, names map[string]string) ([]games.RankedTeam, error) {
 	order, err := tiebreakOrderForEvent(event)
 	if err != nil {
 		return nil, err
 	}
-
-	standingTeams := make([]games.StandingTeam, 0, len(participations))
-	for _, p := range participations {
-		standingTeams = append(standingTeams, games.StandingTeam{TeamID: p.TeamID, Status: p.Status})
-	}
-
-	standings := games.ComputeStandings(allGames, standingTeams, names, order)
-
-	ranked := make([]games.RankedTeam, 0, len(standings))
-	for _, s := range standings {
-		if s.DNS {
-			continue
-		}
-		ranked = append(ranked, games.RankedTeam{
-			TeamID:         s.TeamID,
-			QualifyingRank: s.QualifyingRank,
-		})
-	}
-	return ranked, nil
+	return games.ComputeRankedQualifying(allGames, games.StandingTeams(participations), names, order), nil
 }
 
 // applySeedFallback fills missing seeds on stored brackets that predate the
@@ -718,73 +660,14 @@ func playoffGameNumbers(stored []games.Game) []int {
 	return out
 }
 
-// playoffAdvancements turns a playoff result into the downstream slot
-// mutations the storage layer applies in the same transaction. The domain
-// helper owns provenance: a corrected result overwrites only this game's own
-// auto-fill, a retraction clears only this game's own auto-fill, and an admin
-// override is never touched. For a clear change the Advancement keeps a zero
-// TeamID; Target carries the desired (empty) side, and that is authoritative.
+// playoffAdvancements reads the current bracket and delegates result-write
+// planning to games.
 func (a *API) playoffAdvancements(ctx context.Context, updated games.Game) ([]games.ResultAdvancement, games.ChampionChange, error) {
 	stored, err := a.db.ListGamesForEvent(ctx, updated.EventID)
 	if err != nil {
 		return nil, games.ChampionChange{}, err
 	}
-	byID := make(map[uuid.UUID]games.Game, len(stored))
-	for _, g := range stored {
-		byID[g.ID] = g
-	}
-
-	changes := games.ResolveSlotChanges(stored, updated)
-	advances := make([]games.ResultAdvancement, 0, len(changes))
-	for _, change := range changes {
-		target, ok := byID[change.TargetID]
-		if !ok {
-			return nil, games.ChampionChange{}, fmt.Errorf("playoff advancement target %s not found", change.TargetID)
-		}
-
-		switch change.Slot {
-		case games.GameSlotA:
-			target.SideA = targetSide(updated.ID, change.TeamID, change.Seed)
-		case games.GameSlotB:
-			target.SideB = targetSide(updated.ID, change.TeamID, change.Seed)
-		default:
-			return nil, games.ChampionChange{}, fmt.Errorf("invalid playoff advancement slot %q", change.Slot)
-		}
-
-		advancement := games.Advancement{TargetID: change.TargetID, Slot: change.Slot, Seed: change.Seed}
-		if change.TeamID != nil {
-			advancement.TeamID = *change.TeamID
-		}
-		advances = append(advances, games.ResultAdvancement{
-			Advancement:   advancement,
-			Target:        target,
-			TargetVersion: target.Version,
-		})
-	}
-
-	var champion games.ChampionChange
-	if games.IsFinal(updated) {
-		switch updated.Status {
-		case games.GameStatusCompleted, games.GameStatusForfeit:
-			if winner, ok := games.Winner(updated); ok {
-				champion.Set = &winner
-			}
-		case games.GameStatusScheduled, games.GameStatusInProgress,
-			games.GameStatusCancelled, games.GameStatusDoubleForfeit:
-			champion.Clear = true
-		}
-	}
-	return advances, champion, nil
-}
-
-// targetSide builds the side state for a slot change: a fill records the
-// feeder as provenance and carries the original seed, a clear empties the side.
-func targetSide(feederID uuid.UUID, teamID *uuid.UUID, seed *int) games.Side {
-	if teamID == nil {
-		return games.Side{}
-	}
-	feeder := feederID
-	return games.Side{TeamID: teamID, Seed: seed, AdvancedFrom: &feeder}
+	return games.PlanResultWrite(stored, updated)
 }
 
 func appendUniqueUUID(ids []uuid.UUID, id uuid.UUID) []uuid.UUID {
@@ -811,53 +694,21 @@ func (a *API) playoffGenerateErrorResponse(span trace.Span, logger *slog.Logger,
 		}
 	}
 
-	var gameErr *games.Error
-	if errors.As(err, &gameErr) {
-		switch gameErr.Reason {
-		case games.REASON_EVENT_FINALIZED:
-			return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: "Event is FINALIZED; schedule locked",
-			}
-		case games.REASON_QUALIFYING_LOCKED:
-			return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: playoffLockedText,
-			}
-		case games.REASON_VERSION_CONFLICT:
-			return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: "Concurrent schedule change; refetch and retry",
-			}
-		case games.REASON_SLOT_OCCUPIED:
-			return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
-				Code:    Conflict,
-				Message: "A game slot is held by a recorded result or a concurrent game; retry the replace",
-			}
-		case games.REASON_INVALID_TIEBREAKER, games.REASON_TIMEOUT, games.REASON_FAILED_TO_WRITE,
-			games.REASON_FAILED_TO_FETCH, games.REASON_FAILED_TO_TRANSLATE_TO_DB_MODEL:
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			logger.Error("Failed to generate playoff bracket", "error", err)
-
-			return PostEventsV1EventIdPlayoffsGenerate500JSONResponse{
-				Code:    InternalError,
-				Message: "Failed to generate playoff bracket",
-			}
-		default:
-			return PostEventsV1EventIdPlayoffsGenerate400JSONResponse{
-				Code:    InvalidBody,
-				Message: gameErr.Message,
-			}
-		}
+	status, message := gameErrorStatusWithSlotMessage(err, generationSlotOccupiedMessage)
+	if status == http.StatusInternalServerError {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to generate playoff bracket", "error", err)
+		message = "Failed to generate playoff bracket"
 	}
-
-	span.RecordError(err)
-	span.SetStatus(codes.Error, err.Error())
-	logger.Error("Failed to generate playoff bracket", "error", err)
-
-	return PostEventsV1EventIdPlayoffsGenerate500JSONResponse{
-		Code:    InternalError,
-		Message: "Failed to generate playoff bracket",
+	switch status {
+	case http.StatusBadRequest:
+		return PostEventsV1EventIdPlayoffsGenerate400JSONResponse{Code: InvalidBody, Message: message}
+	case http.StatusNotFound:
+		return PostEventsV1EventIdPlayoffsGenerate404JSONResponse{Code: NotFound, Message: message}
+	case http.StatusConflict:
+		return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{Code: Conflict, Message: message}
+	default:
+		return PostEventsV1EventIdPlayoffsGenerate500JSONResponse{Code: InternalError, Message: message}
 	}
 }

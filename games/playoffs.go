@@ -8,6 +8,12 @@ import (
 	"github.com/google/uuid"
 )
 
+// Bounds for a single-elimination playoff field.
+const (
+	MinPlayoffTeams = 3
+	MaxPlayoffTeams = 16
+)
+
 // GenerateSingleElimination builds a single-elimination bracket from seeds in
 // rank order (seeds[0] is first). Rounds are ceil(log2 N); the field is padded
 // to the next power of two with byes for the lowest seeds. Round-1 byes are
@@ -19,12 +25,12 @@ import (
 // mod 4; the bottom subregion splits reversed), so for N=6 round one is
 // 1vBYE, 4v5, 3v6, 2vBYE. A third-place game is added for N >= 4, fed by the
 // losers of the two semifinals. Emitted games are PLAYOFF, version 1, with
-// GameNo 0 (the storage layer mints it).
+// GameNo 0; the caller assigns it.
 func GenerateSingleElimination(eventID uuid.UUID, seeds []uuid.UUID) ([]Game, error) {
-	if len(seeds) < 3 {
-		return nil, NewInvalidScheduleError("playoff field must have at least 3 seeds", nil)
+	if len(seeds) < MinPlayoffTeams {
+		return nil, NewInvalidScheduleError(fmt.Sprintf("playoff field must have at least %d seeds", MinPlayoffTeams), nil)
 	}
-	if err := checkField(seeds, 16); err != nil {
+	if err := checkField(seeds, MaxPlayoffTeams); err != nil {
 		return nil, err
 	}
 
@@ -316,33 +322,29 @@ func Loser(g Game) (uuid.UUID, bool) {
 	return sideTeam(side)
 }
 
-// Advancements returns the slot fills produced by a game's result: the winner
-// into the winner path and, when set, the loser into the loser path. Only
-// COMPLETED and FORFEIT advance; IN_PROGRESS, BYE, DOUBLE_FORFEIT, CANCELLED,
-// and SCHEDULED never do.
-func Advancements(g Game) []Advancement {
+type slotFill struct {
+	target uuid.UUID
+	slot   GameSlot
+	team   uuid.UUID
+	seed   *int
+}
+
+// resultFills returns the winner-path and loser-path fills produced by a game's
+// result. Only COMPLETED and FORFEIT advance; IN_PROGRESS, BYE,
+// DOUBLE_FORFEIT, CANCELLED, and SCHEDULED never do.
+func resultFills(g Game) []slotFill {
 	switch g.Status {
 	case GameStatusCompleted, GameStatusForfeit:
 	default:
 		return nil
 	}
 
-	var fills []Advancement
+	var fills []slotFill
 	if winner, ok := WinnerSide(g); ok && g.NextGameID != nil && g.NextGameSlot != nil {
-		fills = append(fills, Advancement{
-			TargetID: *g.NextGameID,
-			Slot:     *g.NextGameSlot,
-			TeamID:   *winner.TeamID,
-			Seed:     winner.Seed,
-		})
+		fills = append(fills, slotFill{target: *g.NextGameID, slot: *g.NextGameSlot, team: *winner.TeamID, seed: winner.Seed})
 	}
 	if loser, ok := LoserSide(g); ok && g.LoserNextGameID != nil && g.LoserNextGameSlot != nil {
-		fills = append(fills, Advancement{
-			TargetID: *g.LoserNextGameID,
-			Slot:     *g.LoserNextGameSlot,
-			TeamID:   *loser.TeamID,
-			Seed:     loser.Seed,
-		})
+		fills = append(fills, slotFill{target: *g.LoserNextGameID, slot: *g.LoserNextGameSlot, team: *loser.TeamID, seed: loser.Seed})
 	}
 	return fills
 }
@@ -392,22 +394,8 @@ func ResolveSlotChanges(bracket []Game, updated Game) []SlotChange {
 		return nil
 	}
 
-	type fill struct {
-		target uuid.UUID
-		slot   GameSlot
-		team   uuid.UUID
-		seed   *int
-	}
-	var fills []fill
-	if winner, ok := WinnerSide(updated); ok && updated.NextGameID != nil && updated.NextGameSlot != nil {
-		fills = append(fills, fill{target: *updated.NextGameID, slot: *updated.NextGameSlot, team: *winner.TeamID, seed: winner.Seed})
-	}
-	if loser, ok := LoserSide(updated); ok && updated.LoserNextGameID != nil && updated.LoserNextGameSlot != nil {
-		fills = append(fills, fill{target: *updated.LoserNextGameID, slot: *updated.LoserNextGameSlot, team: *loser.TeamID, seed: loser.Seed})
-	}
-
 	var changes []SlotChange
-	for _, f := range fills {
+	for _, f := range resultFills(updated) {
 		target, ok := byID[f.target]
 		if !ok {
 			continue
@@ -444,6 +432,102 @@ func sideAt(g Game, slot GameSlot) Side {
 	default:
 		return Side{}
 	}
+}
+
+// PlanResultWrite returns the slot fills and champion change for recording
+// updated's result against bracket. Each ResultAdvancement carries the target
+// row as read from bracket and its current version. The provenance rules are
+// ResolveSlotChanges': a corrected result overwrites only this game's own
+// auto-fill, a retraction clears only this game's own auto-fill, and an admin
+// override is never touched.
+func PlanResultWrite(bracket []Game, updated Game) ([]ResultAdvancement, ChampionChange, error) {
+	byID := make(map[uuid.UUID]Game, len(bracket))
+	for _, g := range bracket {
+		byID[g.ID] = g
+	}
+
+	changes := ResolveSlotChanges(bracket, updated)
+	advances := make([]ResultAdvancement, 0, len(changes))
+	for _, change := range changes {
+		target, ok := byID[change.TargetID]
+		if !ok {
+			return nil, ChampionChange{}, fmt.Errorf("playoff advancement target %s not found", change.TargetID)
+		}
+
+		switch change.Slot {
+		case GameSlotA:
+			target.SideA = targetSide(updated.ID, change.TeamID, change.Seed)
+		case GameSlotB:
+			target.SideB = targetSide(updated.ID, change.TeamID, change.Seed)
+		default:
+			return nil, ChampionChange{}, fmt.Errorf("invalid playoff advancement slot %q", change.Slot)
+		}
+
+		advancement := Advancement{TargetID: change.TargetID, Slot: change.Slot, Seed: change.Seed}
+		if change.TeamID != nil {
+			advancement.TeamID = *change.TeamID
+		}
+		advances = append(advances, ResultAdvancement{
+			Advancement:   advancement,
+			Target:        target,
+			TargetVersion: target.Version,
+		})
+	}
+
+	var champion ChampionChange
+	if IsFinal(updated) {
+		switch updated.Status {
+		case GameStatusCompleted, GameStatusForfeit:
+			if winner, ok := Winner(updated); ok {
+				champion.Set = &winner
+			}
+		case GameStatusScheduled, GameStatusInProgress,
+			GameStatusCancelled, GameStatusDoubleForfeit:
+			champion.Clear = true
+		}
+	}
+	return advances, champion, nil
+}
+
+// targetSide builds the side state for a slot change: a fill records the
+// feeder as provenance and carries the original seed, a clear empties the side.
+func targetSide(feederID uuid.UUID, teamID *uuid.UUID, seed *int) Side {
+	if teamID == nil {
+		return Side{}
+	}
+	feeder := feederID
+	return Side{TeamID: teamID, Seed: seed, AdvancedFrom: &feeder}
+}
+
+// TrimPlayoffSeeds converts the ranked qualifying order into the seeded field.
+// A nil fieldSize uses every ranked team, refusing a field larger than
+// MaxPlayoffTeams; an explicit size must be within the supported range and
+// available in ranked.
+func TrimPlayoffSeeds(ranked []RankedTeam, fieldSize *int) ([]uuid.UUID, error) {
+	seeds := make([]uuid.UUID, len(ranked))
+	for i, team := range ranked {
+		seeds[i] = team.TeamID
+	}
+
+	if fieldSize != nil {
+		n := *fieldSize
+		if n < MinPlayoffTeams || n > MaxPlayoffTeams {
+			return nil, NewInvalidScheduleError(
+				fmt.Sprintf("playoff field size must be between %d and %d", MinPlayoffTeams, MaxPlayoffTeams), nil)
+		}
+		if n > len(seeds) {
+			return nil, NewPlayoffFieldUnavailableError(
+				fmt.Sprintf("Requested %d teams but only %d are qualified", n, len(seeds)), nil)
+		}
+		seeds = seeds[:n]
+	} else if len(seeds) > MaxPlayoffTeams {
+		return nil, NewPlayoffFieldUnavailableError(
+			fmt.Sprintf("More than %d teams qualified; set a playoff field size or specify numTeams between %d and %d", MaxPlayoffTeams, MinPlayoffTeams, MaxPlayoffTeams), nil)
+	}
+	if len(seeds) < MinPlayoffTeams {
+		return nil, NewPlayoffFieldUnavailableError("Not enough qualified teams", nil)
+	}
+	return seeds, nil
 }
 
 // Champion returns the winner of a resolved final. The final is the PLAYOFF
@@ -486,7 +570,7 @@ func ValidateBracket(games []Game) error {
 		}
 		positions[key] = struct{}{}
 
-		// Draft games carry GameNo 0 until the storage layer mints it; stamp a
+		// Draft games carry GameNo 0 until the caller assigns it; stamp a
 		// provisional number so structural validation is not blocked on that.
 		draft := *g
 		if draft.GameNo == 0 {
@@ -734,11 +818,6 @@ type TeamPlacement struct {
 	Placement int // 1-based final placement
 }
 
-// BracketResolved reports whether every bracket game is settled for
-// placement: COMPLETED, FORFEIT, DOUBLE_FORFEIT, or BYE. CANCELLED and
-// SCHEDULED/IN_PROGRESS are not resolved for a bracket. Finalize (a later
-// workstream) must use this predicate, not GameStatus.Resolved(): a cancelled
-// playoff game has no winner and cannot feed placement.
 // PlayoffResolved reports whether a single playoff game's status settles the
 // bracket. CANCELLED is deliberately excluded: a cancelled bracket game can
 // never produce a placement, so finalize and placement must refuse it, unlike
@@ -752,6 +831,11 @@ func PlayoffResolved(s GameStatus) bool {
 	}
 }
 
+// BracketResolved reports whether every bracket game is settled for placement:
+// COMPLETED, FORFEIT, DOUBLE_FORFEIT, or BYE. CANCELLED and
+// SCHEDULED/IN_PROGRESS are not resolved for a bracket. Finalize must use this
+// predicate, not GameStatus.Resolved(): a cancelled playoff game has no winner
+// and cannot feed placement.
 func BracketResolved(bracket []Game) bool {
 	for _, g := range bracket {
 		if !PlayoffResolved(g.Status) {

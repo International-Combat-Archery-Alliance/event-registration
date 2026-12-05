@@ -47,7 +47,7 @@ type teamHistoryResultDynamo struct {
 	PA        int
 	Placement int
 	// TODO(INT-62 wave 2): persist Draws/GP/Placed/FinalizeGeneration;
-	// finalize stamping (INT-61) owns the write path.
+	// finalize stamping owns the write path.
 }
 
 func participationPK(eventID uuid.UUID) string {

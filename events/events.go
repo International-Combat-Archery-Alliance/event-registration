@@ -39,9 +39,8 @@ type Event struct {
 	Status                EventStatus
 	// ScheduleGeneration counts accepted schedule writes. A generate takes its
 	// epoch only after the request validated and the schedule built, but the
-	// grant itself counts: a later storage failure can leave it advanced. It
-	// is an internal audit counter carried on the event item, not an API
-	// field.
+	// grant itself counts: a later write failure can leave it advanced. It is
+	// an internal audit counter, not part of the event body.
 	ScheduleGeneration int
 	// LastGameNo is the per-event high-water mark for game numbers. It never
 	// decreases, so a number is never recycled after a delete, and it makes
@@ -57,7 +56,7 @@ type Event struct {
 	// PlayoffGeneration is the playoff-bracket epoch marker. It is set when
 	// the first playoff bracket is generated and never cleared, so it makes
 	// the qualifying schedule permanently immutable once a bracket exists. It
-	// is an internal counter carried on the event item, not an API field.
+	// is an internal counter, not part of the event body.
 	PlayoffGeneration int
 	// PlayoffFieldSize is the number of teams the admin intends to seed into
 	// the single-elimination bracket. Nil means "not configured": the public
@@ -158,8 +157,8 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	}
 	nextStatus := event.Status
 	if nextStatus == "" {
-		// Status is optional in the API (old clients / pre-status rows):
-		// preserve the existing status.
+		// Status is optional (old clients / pre-status rows): preserve the
+		// existing status.
 		nextStatus = existingStatus
 	} else {
 		if !nextStatus.Valid() {

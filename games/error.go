@@ -20,6 +20,7 @@ const (
 	REASON_SLOT_OCCUPIED                   ErrorReason = "SLOT_OCCUPIED"
 	REASON_EVENT_FINALIZED                 ErrorReason = "EVENT_FINALIZED"
 	REASON_QUALIFYING_LOCKED               ErrorReason = "QUALIFYING_LOCKED"
+	REASON_PLAYOFF_FIELD_UNAVAILABLE       ErrorReason = "PLAYOFF_FIELD_UNAVAILABLE"
 	REASON_VERSION_CONFLICT                ErrorReason = "VERSION_CONFLICT"
 	REASON_TIMEOUT                         ErrorReason = "TIMEOUT"
 )
@@ -121,6 +122,12 @@ func NewEventFinalizedError(message string, cause error) *Error {
 // seeds the bracket was derived from cannot drift under it.
 func NewQualifyingLockedError(message string, cause error) *Error {
 	return newGameError(REASON_QUALIFYING_LOCKED, message, cause)
+}
+
+// NewPlayoffFieldUnavailableError reports that the qualified field cannot
+// satisfy the requested playoff size.
+func NewPlayoffFieldUnavailableError(message string, cause error) *Error {
+	return newGameError(REASON_PLAYOFF_FIELD_UNAVAILABLE, message, cause)
 }
 
 func NewVersionConflictError(message string, cause error) *Error {

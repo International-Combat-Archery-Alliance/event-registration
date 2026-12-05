@@ -343,8 +343,10 @@ func (a *API) apiEventToEvent(event Event) (events.Event, error) {
 
 	if event.PlayoffFieldSize != nil {
 		n := *event.PlayoffFieldSize
-		if n < minPlayoffTeams || n > maxPlayoffTeams {
-			return events.Event{}, fmt.Errorf("playoff field size must be between %d and %d", minPlayoffTeams, maxPlayoffTeams)
+		// OpenAPI bounds this over HTTP; keep the domain check for callers
+		// that build an event directly.
+		if n < games.MinPlayoffTeams || n > games.MaxPlayoffTeams {
+			return events.Event{}, fmt.Errorf("playoff field size must be between %d and %d", games.MinPlayoffTeams, games.MaxPlayoffTeams)
 		}
 	}
 

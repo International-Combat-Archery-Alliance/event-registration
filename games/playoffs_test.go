@@ -436,9 +436,16 @@ func TestWinnerLoser(t *testing.T) {
 	}
 }
 
-func TestAdvancements(t *testing.T) {
+func TestPlanResultWrite(t *testing.T) {
 	next, loserNext := uuid.New(), uuid.New()
 	slotA, slotB := GameSlotA, GameSlotB
+
+	targets := func() []Game {
+		return []Game{
+			{ID: next, Phase: GamePhasePlayoff, Round: 2, Seq: 1, Status: GameStatusScheduled, Version: 5},
+			{ID: loserNext, Phase: GamePhasePlayoff, Round: 3, Seq: 1, Status: GameStatusScheduled, Version: 7},
+		}
+	}
 
 	withEdges := func(status GameStatus) Game {
 		a, b := testTeams()
@@ -464,30 +471,41 @@ func TestAdvancements(t *testing.T) {
 
 	t.Run("completed advances winner then loser", func(t *testing.T) {
 		g := withEdges(GameStatusCompleted)
-		fills := Advancements(g)
-		require.Len(t, fills, 2)
-		assert.Equal(t, Advancement{TargetID: next, Slot: GameSlotA, TeamID: *g.SideA.TeamID}, fills[0])
-		assert.Equal(t, Advancement{TargetID: loserNext, Slot: GameSlotB, TeamID: *g.SideB.TeamID}, fills[1])
+		advances, champion, err := PlanResultWrite(targets(), g)
+		require.NoError(t, err)
+		require.Len(t, advances, 2)
+		assert.Equal(t, next, advances[0].TargetID)
+		assert.Equal(t, GameSlotA, advances[0].Slot)
+		assert.Equal(t, *g.SideA.TeamID, advances[0].TeamID)
+		assert.Equal(t, 5, advances[0].TargetVersion)
+		assert.Equal(t, loserNext, advances[1].TargetID)
+		assert.Equal(t, GameSlotB, advances[1].Slot)
+		assert.Equal(t, *g.SideB.TeamID, advances[1].TeamID)
+		assert.Equal(t, 7, advances[1].TargetVersion)
+		assert.Nil(t, champion.Set)
+		assert.False(t, champion.Clear)
 	})
 
 	t.Run("forfeit advances winner then loser", func(t *testing.T) {
 		g := withEdges(GameStatusForfeit)
 		g.ForfeitSide = slotPtr(GameSlotB)
-		fills := Advancements(g)
-		require.Len(t, fills, 2)
-		assert.Equal(t, *g.SideA.TeamID, fills[0].TeamID)
-		assert.Equal(t, next, fills[0].TargetID)
-		assert.Equal(t, *g.SideB.TeamID, fills[1].TeamID)
-		assert.Equal(t, loserNext, fills[1].TargetID)
+		advances, _, err := PlanResultWrite(targets(), g)
+		require.NoError(t, err)
+		require.Len(t, advances, 2)
+		assert.Equal(t, *g.SideA.TeamID, advances[0].TeamID)
+		assert.Equal(t, next, advances[0].TargetID)
+		assert.Equal(t, *g.SideB.TeamID, advances[1].TeamID)
+		assert.Equal(t, loserNext, advances[1].TargetID)
 	})
 
 	t.Run("loser fills only when its edge is set", func(t *testing.T) {
 		g := withEdges(GameStatusCompleted)
 		g.LoserNextGameID = nil
 		g.LoserNextGameSlot = nil
-		fills := Advancements(g)
-		require.Len(t, fills, 1)
-		assert.Equal(t, next, fills[0].TargetID)
+		advances, _, err := PlanResultWrite(targets(), g)
+		require.NoError(t, err)
+		require.Len(t, advances, 1)
+		assert.Equal(t, next, advances[0].TargetID)
 	})
 
 	for _, status := range []GameStatus{
@@ -495,17 +513,123 @@ func TestAdvancements(t *testing.T) {
 		GameStatusCancelled, GameStatusBye,
 	} {
 		t.Run(string(status)+" never advances", func(t *testing.T) {
-			assert.Nil(t, Advancements(withEdges(status)))
+			advances, _, err := PlanResultWrite(targets(), withEdges(status))
+			require.NoError(t, err)
+			assert.Empty(t, advances)
 		})
 	}
 
 	t.Run("in progress explicitly never advances despite live scores", func(t *testing.T) {
 		g := withEdges(GameStatusInProgress)
-		assert.Nil(t, Advancements(g))
+		advances, _, err := PlanResultWrite(targets(), g)
+		require.NoError(t, err)
+		assert.Empty(t, advances)
 		_, ok := Winner(g)
 		assert.False(t, ok)
 		_, ok = Loser(g)
 		assert.False(t, ok)
+	})
+
+	t.Run("completed final sets the champion", func(t *testing.T) {
+		a, b := testTeams()
+		final := Game{
+			ID:      uuid.New(),
+			Phase:   GamePhasePlayoff,
+			Round:   2,
+			Seq:     1,
+			Status:  GameStatusCompleted,
+			SideA:   realSide(a),
+			SideB:   realSide(b),
+			ScoreA:  intPtr(10),
+			ScoreB:  intPtr(4),
+			Version: 1,
+		}
+		advances, champion, err := PlanResultWrite([]Game{final}, final)
+		require.NoError(t, err)
+		assert.Empty(t, advances)
+		require.NotNil(t, champion.Set)
+		assert.Equal(t, a, *champion.Set)
+		assert.False(t, champion.Clear)
+	})
+
+	t.Run("retracted final clears the champion", func(t *testing.T) {
+		a, b := testTeams()
+		final := Game{
+			ID:      uuid.New(),
+			Phase:   GamePhasePlayoff,
+			Round:   2,
+			Seq:     1,
+			Status:  GameStatusScheduled,
+			SideA:   realSide(a),
+			SideB:   realSide(b),
+			Version: 1,
+		}
+		_, champion, err := PlanResultWrite([]Game{final}, final)
+		require.NoError(t, err)
+		assert.Nil(t, champion.Set)
+		assert.True(t, champion.Clear)
+	})
+}
+
+func TestTrimPlayoffSeeds(t *testing.T) {
+	ranked := func(n int) []RankedTeam {
+		out := make([]RankedTeam, n)
+		for i := range out {
+			out[i] = RankedTeam{TeamID: uuid.New(), QualifyingRank: i + 1}
+		}
+		return out
+	}
+	field := func(n int) *int { return &n }
+
+	t.Run("nil field uses every ranked team", func(t *testing.T) {
+		seeds, err := TrimPlayoffSeeds(ranked(8), nil)
+		require.NoError(t, err)
+		assert.Len(t, seeds, 8)
+	})
+
+	t.Run("explicit field truncates to its size", func(t *testing.T) {
+		teams := ranked(8)
+		seeds, err := TrimPlayoffSeeds(teams, field(4))
+		require.NoError(t, err)
+		require.Len(t, seeds, 4)
+		for i := range seeds {
+			assert.Equal(t, teams[i].TeamID, seeds[i])
+		}
+	})
+
+	t.Run("field size outside the supported range is invalid", func(t *testing.T) {
+		_, err := TrimPlayoffSeeds(ranked(8), field(MinPlayoffTeams-1))
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_INVALID_SCHEDULE, gameErr.Reason)
+	})
+
+	t.Run("too few qualified teams is unavailable", func(t *testing.T) {
+		_, err := TrimPlayoffSeeds(ranked(MinPlayoffTeams-1), nil)
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_PLAYOFF_FIELD_UNAVAILABLE, gameErr.Reason)
+		assert.Contains(t, gameErr.Message, "Not enough qualified teams")
+	})
+
+	t.Run("requested field larger than the qualified field is unavailable", func(t *testing.T) {
+		_, err := TrimPlayoffSeeds(ranked(4), field(8))
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_PLAYOFF_FIELD_UNAVAILABLE, gameErr.Reason)
+		assert.Contains(t, gameErr.Message, "only 4 are qualified")
+	})
+
+	t.Run("unbounded field above the maximum is unavailable", func(t *testing.T) {
+		_, err := TrimPlayoffSeeds(ranked(MaxPlayoffTeams+1), nil)
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_PLAYOFF_FIELD_UNAVAILABLE, gameErr.Reason)
+		assert.Contains(t, gameErr.Message, "More than 16 teams qualified")
 	})
 }
 
