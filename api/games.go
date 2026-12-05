@@ -256,6 +256,14 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 			Message: "Failed to generate schedule",
 		}, nil
 	}
+	// Regenerating the qualifying schedule would corrupt the seeds the
+	// playoff bracket was derived from, so a bracket freezes it entirely.
+	if containsPlayoffGame(existing) {
+		return PostEventsV1EventIdGamesGenerate409JSONResponse{
+			Code:    Conflict,
+			Message: playoffLockedText,
+		}, nil
+	}
 
 	// Build (and therefore validate) the whole replacement schedule before
 	// touching storage: a generator failure can never leave a half-deleted
@@ -741,6 +749,14 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 	if err != nil {
 		return a.createGameErrorResponse(span, logger, err), nil
 	}
+	// Creations are always QUALIFYING: once a playoff bracket exists the
+	// qualifying field is frozen because new rows would change the seeds.
+	if containsPlayoffGame(existing) {
+		return PostEventsV1EventIdGames409JSONResponse{
+			Code:    Conflict,
+			Message: playoffLockedText,
+		}, nil
+	}
 
 	game := games.Game{
 		ID:        uuid.New(),
@@ -840,6 +856,18 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 	stored, err := a.db.GetGameByNumber(ctx, request.EventId, request.GameNo)
 	if err != nil {
 		return a.scheduleEditErrorResponse(span, logger, err), nil
+	}
+	if stored.Phase == games.GamePhaseQualifying {
+		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
+		if err != nil {
+			return a.scheduleEditErrorResponse(span, logger, err), nil
+		}
+		if locked {
+			return PutEventsV1EventIdGamesGameNo409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
+			}, nil
+		}
 	}
 	if stored.Status != games.GameStatusScheduled {
 		return PutEventsV1EventIdGamesGameNo409JSONResponse{
@@ -946,6 +974,18 @@ func (a *API) DeleteEventsV1EventIdGamesGameNo(ctx context.Context, request Dele
 	if err != nil {
 		return a.deleteGameErrorResponse(span, logger, err), nil
 	}
+	if stored.Phase == games.GamePhaseQualifying {
+		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
+		if err != nil {
+			return a.deleteGameErrorResponse(span, logger, err), nil
+		}
+		if locked {
+			return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
+			}, nil
+		}
+	}
 	if !stored.Status.Deletable() {
 		return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
 			Code:    Conflict,
@@ -997,6 +1037,18 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 			Message: "Version conflict; refetch and retry",
 		}, nil
 	}
+	if stored.Phase == games.GamePhaseQualifying {
+		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
+		if err != nil {
+			return a.resultErrorResponse(span, logger, err), nil
+		}
+		if locked {
+			return PutEventsV1EventIdGamesGameNoResult409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
+			}, nil
+		}
+	}
 
 	updated, err := applyGameResult(stored, *request.Body)
 	if err != nil {
@@ -1009,7 +1061,15 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 		}, nil
 	}
 
-	if err := a.db.UpdateGameChecked(ctx, request.EventId, updated); err != nil {
+	if updated.Phase == games.GamePhasePlayoff {
+		advances, champion, err := a.playoffAdvancements(ctx, updated)
+		if err != nil {
+			return a.resultErrorResponse(span, logger, err), nil
+		}
+		if err := a.db.UpdateGameResultAdvancing(ctx, request.EventId, updated, advances, champion); err != nil {
+			return a.resultErrorResponse(span, logger, err), nil
+		}
+	} else if err := a.db.UpdateGameChecked(ctx, request.EventId, updated); err != nil {
 		return a.resultErrorResponse(span, logger, err), nil
 	}
 
@@ -1257,21 +1317,53 @@ func gameToApiGame(g games.Game, names map[string]string) (Game, error) {
 	gameNo := g.GameNo
 
 	return Game{
-		EventId:     &eventID,
-		GameNo:      &gameNo,
-		Phase:       phase,
-		Round:       g.Round,
-		Seq:         g.Seq,
-		Status:      status,
-		SideA:       sideToApiSide(g.SideA, names),
-		SideB:       sideToApiSide(g.SideB, names),
-		ScoreA:      g.ScoreA,
-		ScoreB:      g.ScoreB,
-		Version:     &g.Version,
-		ForfeitSide: forfeitSlotToApi(g.ForfeitSide),
-		Notes:       g.Notes,
-		StartTime:   g.StartTime,
+		EventId:           &eventID,
+		GameNo:            &gameNo,
+		Phase:             phase,
+		Round:             g.Round,
+		Seq:               g.Seq,
+		Status:            status,
+		SideA:             sideToApiSide(g.SideA, names),
+		SideB:             sideToApiSide(g.SideB, names),
+		ScoreA:            g.ScoreA,
+		ScoreB:            g.ScoreB,
+		Version:           &g.Version,
+		ForfeitSide:       forfeitSlotToApi(g.ForfeitSide),
+		NextGameId:        g.NextGameID,
+		NextGameSlot:      nextSlotToApi(g.NextGameSlot),
+		LoserNextGameId:   g.LoserNextGameID,
+		LoserNextGameSlot: loserNextSlotToApi(g.LoserNextGameSlot),
+		PrevAId:           g.PrevAID,
+		PrevBId:           g.PrevBID,
+		PrevAOutcome:      feedOutcomeToApi(g.PrevAOutcome),
+		PrevBOutcome:      feedOutcomeToApi(g.PrevBOutcome),
+		Notes:             g.Notes,
+		StartTime:         g.StartTime,
 	}, nil
+}
+
+func nextSlotToApi(slot *games.GameSlot) *GameNextGameSlot {
+	if slot == nil {
+		return nil
+	}
+	v := GameNextGameSlot(string(*slot))
+	return &v
+}
+
+func loserNextSlotToApi(slot *games.GameSlot) *GameLoserNextGameSlot {
+	if slot == nil {
+		return nil
+	}
+	v := GameLoserNextGameSlot(string(*slot))
+	return &v
+}
+
+func feedOutcomeToApi(outcome games.GameFeedOutcome) *GameFeedOutcome {
+	if outcome == "" {
+		return nil
+	}
+	v := GameFeedOutcome(string(outcome))
+	return &v
 }
 
 func sideToApiSide(s games.Side, names map[string]string) GameSide {

@@ -98,6 +98,24 @@ const (
 	GameForfeitSideB GameForfeitSide = "B"
 )
 
+// Defines values for GameLoserNextGameSlot.
+const (
+	GameLoserNextGameSlotA GameLoserNextGameSlot = "A"
+	GameLoserNextGameSlotB GameLoserNextGameSlot = "B"
+)
+
+// Defines values for GameNextGameSlot.
+const (
+	GameNextGameSlotA GameNextGameSlot = "A"
+	GameNextGameSlotB GameNextGameSlot = "B"
+)
+
+// Defines values for GameFeedOutcome.
+const (
+	LOSER  GameFeedOutcome = "LOSER"
+	WINNER GameFeedOutcome = "WINNER"
+)
+
 // Defines values for GameFormat.
 const (
 	ROUNDROBIN GameFormat = "ROUND_ROBIN"
@@ -133,6 +151,12 @@ const (
 	DNS        ParticipationStatus = "DNS"
 	REGISTERED ParticipationStatus = "REGISTERED"
 	WITHDRAWN  ParticipationStatus = "WITHDRAWN"
+)
+
+// Defines values for PlayoffType.
+const (
+	DOUBLEELIMINATION PlayoffType = "DOUBLE_ELIMINATION"
+	SINGLEELIMINATION PlayoffType = "SINGLE_ELIMINATION"
 )
 
 // Defines values for RegistrationType.
@@ -174,6 +198,14 @@ type Address struct {
 	Street string `json:"street"`
 }
 
+// Bracket defines model for Bracket.
+type Bracket struct {
+	// ChampionTeamId The resolved final's winner, if the bracket has been decided.
+	ChampionTeamId *openapi_types.UUID `json:"championTeamId"`
+	Games          []Game              `json:"games"`
+	Placement      []PlayoffPlacement  `json:"placement"`
+}
+
 // CreateGameRequest defines model for CreateGameRequest.
 type CreateGameRequest struct {
 	Notes     *string       `json:"notes"`
@@ -195,9 +227,12 @@ type ErrorCode string
 
 // Event defines model for Event.
 type Event struct {
-	AllowedTeamSizeRange Range               `json:"allowedTeamSizeRange"`
-	EndTime              time.Time           `json:"endTime"`
-	Id                   *openapi_types.UUID `json:"id,omitempty"`
+	AllowedTeamSizeRange Range `json:"allowedTeamSizeRange"`
+
+	// ChampionTeamId The playoff bracket's champion, if the final has been decided. Server-set; a PATCH cannot change it.
+	ChampionTeamId *openapi_types.UUID `json:"championTeamId"`
+	EndTime        time.Time           `json:"endTime"`
+	Id             *openapi_types.UUID `json:"id,omitempty"`
 
 	// ImageName A file name that exists in the UI assets to use as the logo.
 	ImageName             *string                   `json:"imageName,omitempty"`
@@ -269,22 +304,51 @@ type Game struct {
 	ForfeitSide *GameForfeitSide    `json:"forfeitSide"`
 
 	// GameNo Per-event, admin-facing game number. Minted from the event's monotonic high-water mark, never renumbered or recycled.
-	GameNo    *int       `json:"gameNo,omitempty"`
-	Notes     *string    `json:"notes"`
-	Phase     GamePhase  `json:"phase"`
-	Round     int        `json:"round"`
-	ScoreA    *int       `json:"scoreA"`
-	ScoreB    *int       `json:"scoreB"`
-	Seq       int        `json:"seq"`
-	SideA     GameSide   `json:"sideA"`
-	SideB     GameSide   `json:"sideB"`
-	StartTime *time.Time `json:"startTime"`
-	Status    GameStatus `json:"status"`
-	Version   *int       `json:"version,omitempty"`
+	GameNo *int `json:"gameNo,omitempty"`
+
+	// LoserNextGameId The game this game's loser feeds (third-place game), if any.
+	LoserNextGameId   *openapi_types.UUID    `json:"loserNextGameId"`
+	LoserNextGameSlot *GameLoserNextGameSlot `json:"loserNextGameSlot"`
+
+	// NextGameId The game this game's winner feeds, if any.
+	NextGameId   *openapi_types.UUID `json:"nextGameId"`
+	NextGameSlot *GameNextGameSlot   `json:"nextGameSlot"`
+	Notes        *string             `json:"notes"`
+	Phase        GamePhase           `json:"phase"`
+
+	// PrevAId The game feeding side A, if any.
+	PrevAId *openapi_types.UUID `json:"prevAId"`
+
+	// PrevAOutcome Which outcome of prevAId fills side A; omitted means WINNER.
+	PrevAOutcome *GameFeedOutcome `json:"prevAOutcome"`
+
+	// PrevBId The game feeding side B, if any.
+	PrevBId *openapi_types.UUID `json:"prevBId"`
+
+	// PrevBOutcome Which outcome of prevBId fills side B; omitted means WINNER.
+	PrevBOutcome *GameFeedOutcome `json:"prevBOutcome"`
+	Round        int              `json:"round"`
+	ScoreA       *int             `json:"scoreA"`
+	ScoreB       *int             `json:"scoreB"`
+	Seq          int              `json:"seq"`
+	SideA        GameSide         `json:"sideA"`
+	SideB        GameSide         `json:"sideB"`
+	StartTime    *time.Time       `json:"startTime"`
+	Status       GameStatus       `json:"status"`
+	Version      *int             `json:"version,omitempty"`
 }
 
 // GameForfeitSide defines model for Game.ForfeitSide.
 type GameForfeitSide string
+
+// GameLoserNextGameSlot defines model for Game.LoserNextGameSlot.
+type GameLoserNextGameSlot string
+
+// GameNextGameSlot defines model for Game.NextGameSlot.
+type GameNextGameSlot string
+
+// GameFeedOutcome Which outcome of a feeder game fills a consumer slot (RFC-0003 §5). Omitted means WINNER.
+type GameFeedOutcome string
 
 // GameFormat defines model for GameFormat.
 type GameFormat string
@@ -399,6 +463,30 @@ type PlayerInfo struct {
 	FirstName string               `json:"firstName"`
 	LastName  string               `json:"lastName"`
 }
+
+// PlayoffGenerateRequest defines model for PlayoffGenerateRequest.
+type PlayoffGenerateRequest struct {
+	// NumTeams Number of qualified teams to seed; defaults to every non-DNS team. Must not exceed the available qualified field.
+	NumTeams *int `json:"numTeams,omitempty"`
+
+	// Type Playoff bracket format. Only SINGLE_ELIMINATION is supported in v1.
+	Type PlayoffType `json:"type"`
+}
+
+// PlayoffPlacement defines model for PlayoffPlacement.
+type PlayoffPlacement struct {
+	Placement int `json:"placement"`
+
+	// QualifyingRank The team's qualifying rank; 0 means unranked.
+	QualifyingRank *int               `json:"qualifyingRank,omitempty"`
+	TeamId         openapi_types.UUID `json:"teamId"`
+
+	// TeamName Joined display name; absent when the team cannot be read.
+	TeamName *string `json:"teamName,omitempty"`
+}
+
+// PlayoffType Playoff bracket format. Only SINGLE_ELIMINATION is supported in v1.
+type PlayoffType string
 
 // Range defines model for Range.
 type Range struct {
@@ -579,6 +667,9 @@ type PutEventsV1EventIdGamesGameNoJSONRequestBody = GameScheduleRequest
 // PutEventsV1EventIdGamesGameNoResultJSONRequestBody defines body for PutEventsV1EventIdGamesGameNoResult for application/json ContentType.
 type PutEventsV1EventIdGamesGameNoResultJSONRequestBody = GameResultRequest
 
+// PostEventsV1EventIdPlayoffsGenerateJSONRequestBody defines body for PostEventsV1EventIdPlayoffsGenerate for application/json ContentType.
+type PostEventsV1EventIdPlayoffsGenerateJSONRequestBody = PlayoffGenerateRequest
+
 // PostEventsV1EventIdRegisterJSONRequestBody defines body for PostEventsV1EventIdRegister for application/json ContentType.
 type PostEventsV1EventIdRegisterJSONRequestBody = Registration
 
@@ -709,6 +800,9 @@ type ServerInterface interface {
 	// Update a team
 	// (PATCH /events/v1/teams/by-id/{teamId})
 	PatchEventsV1TeamsByIdTeamId(w http.ResponseWriter, r *http.Request, teamId openapi_types.UUID)
+	// Get an event's playoff bracket
+	// (GET /events/v1/{eventId}/bracket)
+	GetEventsV1EventIdBracket(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID)
 	// Get an event schedule
 	// (GET /events/v1/{eventId}/games)
 	GetEventsV1EventIdGames(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID)
@@ -727,6 +821,9 @@ type ServerInterface interface {
 	// Enter a game result
 	// (PUT /events/v1/{eventId}/games/{gameNo}/result)
 	PutEventsV1EventIdGamesGameNoResult(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, gameNo int)
+	// Generate a single-elimination playoff bracket
+	// (POST /events/v1/{eventId}/playoffs/generate)
+	PostEventsV1EventIdPlayoffsGenerate(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID)
 	// Sign up for an event
 	// (POST /events/v1/{eventId}/register)
 	PostEventsV1EventIdRegister(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID, params PostEventsV1EventIdRegisterParams)
@@ -1065,6 +1162,31 @@ func (siw *ServerInterfaceWrapper) PatchEventsV1TeamsByIdTeamId(w http.ResponseW
 	handler.ServeHTTP(w, r)
 }
 
+// GetEventsV1EventIdBracket operation middleware
+func (siw *ServerInterfaceWrapper) GetEventsV1EventIdBracket(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEventsV1EventIdBracket(w, r, eventId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetEventsV1EventIdGames operation middleware
 func (siw *ServerInterfaceWrapper) GetEventsV1EventIdGames(w http.ResponseWriter, r *http.Request) {
 
@@ -1273,6 +1395,39 @@ func (siw *ServerInterfaceWrapper) PutEventsV1EventIdGamesGameNoResult(w http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutEventsV1EventIdGamesGameNoResult(w, r, eventId, gameNo)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PostEventsV1EventIdPlayoffsGenerate operation middleware
+func (siw *ServerInterfaceWrapper) PostEventsV1EventIdPlayoffsGenerate(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "eventId" -------------
+	var eventId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventId", r.PathValue("eventId"), &eventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventId", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, IcaaCookieAuthScopes, []string{"admin"})
+
+	ctx = context.WithValue(ctx, IcaaBearerAuthScopes, []string{"admin"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostEventsV1EventIdPlayoffsGenerate(w, r, eventId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1762,12 +1917,14 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/teams", wrapper.PostEventsV1Teams)
 	m.HandleFunc("GET "+options.BaseURL+"/events/v1/teams/by-id/{teamId}", wrapper.GetEventsV1TeamsByIdTeamId)
 	m.HandleFunc("PATCH "+options.BaseURL+"/events/v1/teams/by-id/{teamId}", wrapper.PatchEventsV1TeamsByIdTeamId)
+	m.HandleFunc("GET "+options.BaseURL+"/events/v1/{eventId}/bracket", wrapper.GetEventsV1EventIdBracket)
 	m.HandleFunc("GET "+options.BaseURL+"/events/v1/{eventId}/games", wrapper.GetEventsV1EventIdGames)
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/games", wrapper.PostEventsV1EventIdGames)
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/games/generate", wrapper.PostEventsV1EventIdGamesGenerate)
 	m.HandleFunc("DELETE "+options.BaseURL+"/events/v1/{eventId}/games/{gameNo}", wrapper.DeleteEventsV1EventIdGamesGameNo)
 	m.HandleFunc("PUT "+options.BaseURL+"/events/v1/{eventId}/games/{gameNo}", wrapper.PutEventsV1EventIdGamesGameNo)
 	m.HandleFunc("PUT "+options.BaseURL+"/events/v1/{eventId}/games/{gameNo}/result", wrapper.PutEventsV1EventIdGamesGameNoResult)
+	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/playoffs/generate", wrapper.PostEventsV1EventIdPlayoffsGenerate)
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/register", wrapper.PostEventsV1EventIdRegister)
 	m.HandleFunc("GET "+options.BaseURL+"/events/v1/{eventId}/registrations", wrapper.GetEventsV1EventIdRegistrations)
 	m.HandleFunc("POST "+options.BaseURL+"/events/v1/{eventId}/registrations", wrapper.PostEventsV1EventIdRegistrations)
@@ -2217,6 +2374,41 @@ func (response PatchEventsV1TeamsByIdTeamId500JSONResponse) VisitPatchEventsV1Te
 	return json.NewEncoder(w).Encode(response)
 }
 
+type GetEventsV1EventIdBracketRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+}
+
+type GetEventsV1EventIdBracketResponseObject interface {
+	VisitGetEventsV1EventIdBracketResponse(w http.ResponseWriter) error
+}
+
+type GetEventsV1EventIdBracket200JSONResponse Bracket
+
+func (response GetEventsV1EventIdBracket200JSONResponse) VisitGetEventsV1EventIdBracketResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdBracket404JSONResponse Error
+
+func (response GetEventsV1EventIdBracket404JSONResponse) VisitGetEventsV1EventIdBracketResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type GetEventsV1EventIdBracket500JSONResponse Error
+
+func (response GetEventsV1EventIdBracket500JSONResponse) VisitGetEventsV1EventIdBracketResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type GetEventsV1EventIdGamesRequestObject struct {
 	EventId openapi_types.UUID `json:"eventId"`
 }
@@ -2536,6 +2728,62 @@ func (response PutEventsV1EventIdGamesGameNoResult409JSONResponse) VisitPutEvent
 type PutEventsV1EventIdGamesGameNoResult500JSONResponse Error
 
 func (response PutEventsV1EventIdGamesGameNoResult500JSONResponse) VisitPutEventsV1EventIdGamesGameNoResultResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdPlayoffsGenerateRequestObject struct {
+	EventId openapi_types.UUID `json:"eventId"`
+	Body    *PostEventsV1EventIdPlayoffsGenerateJSONRequestBody
+}
+
+type PostEventsV1EventIdPlayoffsGenerateResponseObject interface {
+	VisitPostEventsV1EventIdPlayoffsGenerateResponse(w http.ResponseWriter) error
+}
+
+type PostEventsV1EventIdPlayoffsGenerate200JSONResponse struct {
+	Games []Game `json:"games"`
+}
+
+func (response PostEventsV1EventIdPlayoffsGenerate200JSONResponse) VisitPostEventsV1EventIdPlayoffsGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdPlayoffsGenerate400JSONResponse Error
+
+func (response PostEventsV1EventIdPlayoffsGenerate400JSONResponse) VisitPostEventsV1EventIdPlayoffsGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdPlayoffsGenerate404JSONResponse Error
+
+func (response PostEventsV1EventIdPlayoffsGenerate404JSONResponse) VisitPostEventsV1EventIdPlayoffsGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdPlayoffsGenerate409JSONResponse Error
+
+func (response PostEventsV1EventIdPlayoffsGenerate409JSONResponse) VisitPostEventsV1EventIdPlayoffsGenerateResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type PostEventsV1EventIdPlayoffsGenerate500JSONResponse Error
+
+func (response PostEventsV1EventIdPlayoffsGenerate500JSONResponse) VisitPostEventsV1EventIdPlayoffsGenerateResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(500)
 
@@ -3040,6 +3288,9 @@ type StrictServerInterface interface {
 	// Update a team
 	// (PATCH /events/v1/teams/by-id/{teamId})
 	PatchEventsV1TeamsByIdTeamId(ctx context.Context, request PatchEventsV1TeamsByIdTeamIdRequestObject) (PatchEventsV1TeamsByIdTeamIdResponseObject, error)
+	// Get an event's playoff bracket
+	// (GET /events/v1/{eventId}/bracket)
+	GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1EventIdBracketRequestObject) (GetEventsV1EventIdBracketResponseObject, error)
 	// Get an event schedule
 	// (GET /events/v1/{eventId}/games)
 	GetEventsV1EventIdGames(ctx context.Context, request GetEventsV1EventIdGamesRequestObject) (GetEventsV1EventIdGamesResponseObject, error)
@@ -3058,6 +3309,9 @@ type StrictServerInterface interface {
 	// Enter a game result
 	// (PUT /events/v1/{eventId}/games/{gameNo}/result)
 	PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request PutEventsV1EventIdGamesGameNoResultRequestObject) (PutEventsV1EventIdGamesGameNoResultResponseObject, error)
+	// Generate a single-elimination playoff bracket
+	// (POST /events/v1/{eventId}/playoffs/generate)
+	PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request PostEventsV1EventIdPlayoffsGenerateRequestObject) (PostEventsV1EventIdPlayoffsGenerateResponseObject, error)
 	// Sign up for an event
 	// (POST /events/v1/{eventId}/register)
 	PostEventsV1EventIdRegister(ctx context.Context, request PostEventsV1EventIdRegisterRequestObject) (PostEventsV1EventIdRegisterResponseObject, error)
@@ -3405,6 +3659,32 @@ func (sh *strictHandler) PatchEventsV1TeamsByIdTeamId(w http.ResponseWriter, r *
 	}
 }
 
+// GetEventsV1EventIdBracket operation middleware
+func (sh *strictHandler) GetEventsV1EventIdBracket(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID) {
+	var request GetEventsV1EventIdBracketRequestObject
+
+	request.EventId = eventId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEventsV1EventIdBracket(ctx, request.(GetEventsV1EventIdBracketRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEventsV1EventIdBracket")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEventsV1EventIdBracketResponseObject); ok {
+		if err := validResponse.VisitGetEventsV1EventIdBracketResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetEventsV1EventIdGames operation middleware
 func (sh *strictHandler) GetEventsV1EventIdGames(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID) {
 	var request GetEventsV1EventIdGamesRequestObject
@@ -3585,6 +3865,39 @@ func (sh *strictHandler) PutEventsV1EventIdGamesGameNoResult(w http.ResponseWrit
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutEventsV1EventIdGamesGameNoResultResponseObject); ok {
 		if err := validResponse.VisitPutEventsV1EventIdGamesGameNoResultResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PostEventsV1EventIdPlayoffsGenerate operation middleware
+func (sh *strictHandler) PostEventsV1EventIdPlayoffsGenerate(w http.ResponseWriter, r *http.Request, eventId openapi_types.UUID) {
+	var request PostEventsV1EventIdPlayoffsGenerateRequestObject
+
+	request.EventId = eventId
+
+	var body PostEventsV1EventIdPlayoffsGenerateJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PostEventsV1EventIdPlayoffsGenerate(ctx, request.(PostEventsV1EventIdPlayoffsGenerateRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostEventsV1EventIdPlayoffsGenerate")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PostEventsV1EventIdPlayoffsGenerateResponseObject); ok {
+		if err := validResponse.VisitPostEventsV1EventIdPlayoffsGenerateResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -3855,138 +4168,153 @@ func (sh *strictHandler) PatchEventsV1Id(w http.ResponseWriter, r *http.Request,
 // Base64 encoded, gzipped, json marshaled Swagger object
 var swaggerSpec = []string{
 
-	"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",
+	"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",
+	"dng63AAA",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file

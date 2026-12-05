@@ -161,6 +161,7 @@ type mockDB struct {
 	ListGamesForEventFunc             func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
 	CreateGamesFunc                   func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error
 	UpdateGameCheckedFunc             func(ctx context.Context, eventID uuid.UUID, game games.Game) error
+	UpdateGameResultAdvancingFunc     func(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error
 	DeleteGamesFunc                   func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
 	BeginScheduleWriteFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
 	ReserveGameNumbersFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
@@ -265,7 +266,10 @@ func (m *mockDB) GetGameByNumber(ctx context.Context, eventID uuid.UUID, gameNo 
 }
 
 func (m *mockDB) ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
-	return m.ListGamesForEventFunc(ctx, eventID)
+	if m.ListGamesForEventFunc != nil {
+		return m.ListGamesForEventFunc(ctx, eventID)
+	}
+	return nil, nil
 }
 
 func (m *mockDB) CreateGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
@@ -277,6 +281,13 @@ func (m *mockDB) CreateGames(ctx context.Context, eventID uuid.UUID, epochVersio
 
 func (m *mockDB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game games.Game) error {
 	return m.UpdateGameCheckedFunc(ctx, eventID, game)
+}
+
+func (m *mockDB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error {
+	if m.UpdateGameResultAdvancingFunc != nil {
+		return m.UpdateGameResultAdvancingFunc(ctx, eventID, game, advances, champion)
+	}
+	return nil
 }
 
 func (m *mockDB) DeleteGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {

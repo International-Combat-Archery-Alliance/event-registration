@@ -257,6 +257,39 @@ func TestUpdateEvent(t *testing.T) {
 		assert.Equal(t, 50, capturedEvent.NumRosteredPlayers)
 		assert.Equal(t, 60, capturedEvent.NumTotalPlayers)
 	})
+
+	t.Run("champion is server state", func(t *testing.T) {
+		champion := uuid.New()
+		existingEvent := Event{
+			ID:             eventID,
+			Version:        1,
+			Name:           "Original Event",
+			ChampionTeamID: &champion,
+		}
+
+		var capturedEvent Event
+		repo := &mockRepository{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (Event, error) {
+				return existingEvent, nil
+			},
+			UpdateEventFunc: func(ctx context.Context, event Event) error {
+				capturedEvent = event
+				return nil
+			},
+		}
+
+		// A PATCH body can never set or clear the champion.
+		other := uuid.New()
+		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "Updated Event", ChampionTeamID: &other})
+
+		assert.NoError(t, err)
+		if assert.NotNil(t, result.ChampionTeamID) {
+			assert.Equal(t, champion, *result.ChampionTeamID)
+		}
+		if assert.NotNil(t, capturedEvent.ChampionTeamID) {
+			assert.Equal(t, champion, *capturedEvent.ChampionTeamID)
+		}
+	})
 }
 
 func TestUpdateEventMedia(t *testing.T) {

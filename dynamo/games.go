@@ -23,29 +23,33 @@ var _ games.Repository = &DB{}
 // attributes (RFC-0001/0002 GSI rule). The struct shape makes poisoning the
 // GSI1 events-list query impossible.
 type gameDynamo struct {
-	PK           string
-	SK           string
-	ID           string
-	EventID      string
-	GameNo       int
-	Phase        string
-	Round        int
-	Seq          int
-	Status       string
-	SideATeamID  *string
-	SideAIsBye   bool
-	SideBTeamID  *string
-	SideBIsBye   bool
-	ScoreA       *int
-	ScoreB       *int
-	ForfeitSide  *string
-	NextGameID   *string
-	NextGameSlot *string
-	PrevAID      *string
-	PrevBID      *string
-	Notes        *string
-	StartTime    *time.Time
-	Version      int
+	PK                string
+	SK                string
+	ID                string
+	EventID           string
+	GameNo            int
+	Phase             string
+	Round             int
+	Seq               int
+	Status            string
+	SideATeamID       *string
+	SideAIsBye        bool
+	SideBTeamID       *string
+	SideBIsBye        bool
+	ScoreA            *int
+	ScoreB            *int
+	ForfeitSide       *string
+	NextGameID        *string
+	NextGameSlot      *string
+	LoserNextGameID   *string
+	LoserNextGameSlot *string
+	PrevAID           *string
+	PrevBID           *string
+	PrevAOutcome      *string `dynamodbav:",omitempty"`
+	PrevBOutcome      *string `dynamodbav:",omitempty"`
+	Notes             *string
+	StartTime         *time.Time
+	Version           int
 }
 
 const gameEntityName = "GAME"
@@ -60,30 +64,51 @@ func gameSK(phase games.GamePhase, round, seq int) string {
 
 func newGameDynamo(game games.Game) gameDynamo {
 	return gameDynamo{
-		PK:           gamePK(game.EventID),
-		SK:           gameSK(game.Phase, game.Round, game.Seq),
-		ID:           game.ID.String(),
-		EventID:      game.EventID.String(),
-		GameNo:       game.GameNo,
-		Phase:        string(game.Phase),
-		Round:        game.Round,
-		Seq:          game.Seq,
-		Status:       string(game.Status),
-		SideATeamID:  uuidPtrToStringPtr(game.SideA.TeamID),
-		SideAIsBye:   game.SideA.IsBye,
-		SideBTeamID:  uuidPtrToStringPtr(game.SideB.TeamID),
-		SideBIsBye:   game.SideB.IsBye,
-		ScoreA:       game.ScoreA,
-		ScoreB:       game.ScoreB,
-		ForfeitSide:  slotPtrToStringPtr(game.ForfeitSide),
-		NextGameID:   uuidPtrToStringPtr(game.NextGameID),
-		NextGameSlot: slotPtrToStringPtr(game.NextGameSlot),
-		PrevAID:      uuidPtrToStringPtr(game.PrevAID),
-		PrevBID:      uuidPtrToStringPtr(game.PrevBID),
-		Notes:        game.Notes,
-		StartTime:    game.StartTime,
-		Version:      game.Version,
+		PK:                gamePK(game.EventID),
+		SK:                gameSK(game.Phase, game.Round, game.Seq),
+		ID:                game.ID.String(),
+		EventID:           game.EventID.String(),
+		GameNo:            game.GameNo,
+		Phase:             string(game.Phase),
+		Round:             game.Round,
+		Seq:               game.Seq,
+		Status:            string(game.Status),
+		SideATeamID:       uuidPtrToStringPtr(game.SideA.TeamID),
+		SideAIsBye:        game.SideA.IsBye,
+		SideBTeamID:       uuidPtrToStringPtr(game.SideB.TeamID),
+		SideBIsBye:        game.SideB.IsBye,
+		ScoreA:            game.ScoreA,
+		ScoreB:            game.ScoreB,
+		ForfeitSide:       slotPtrToStringPtr(game.ForfeitSide),
+		NextGameID:        uuidPtrToStringPtr(game.NextGameID),
+		NextGameSlot:      slotPtrToStringPtr(game.NextGameSlot),
+		LoserNextGameID:   uuidPtrToStringPtr(game.LoserNextGameID),
+		LoserNextGameSlot: slotPtrToStringPtr(game.LoserNextGameSlot),
+		PrevAID:           uuidPtrToStringPtr(game.PrevAID),
+		PrevBID:           uuidPtrToStringPtr(game.PrevBID),
+		PrevAOutcome:      outcomePtrToStringPtr(game.PrevAOutcome),
+		PrevBOutcome:      outcomePtrToStringPtr(game.PrevBOutcome),
+		Notes:             game.Notes,
+		StartTime:         game.StartTime,
+		Version:           game.Version,
 	}
+}
+
+// outcomePtrToStringPtr writes a feed outcome only when it is explicit: the
+// zero value is the backwards-compatible WINNER default and stays absent.
+func outcomePtrToStringPtr(outcome games.GameFeedOutcome) *string {
+	if outcome == "" {
+		return nil
+	}
+	v := string(outcome)
+	return &v
+}
+
+func stringPtrToOutcome(s *string) games.GameFeedOutcome {
+	if s == nil {
+		return ""
+	}
+	return games.GameFeedOutcome(*s)
 }
 
 func uuidPtrToStringPtr(id *uuid.UUID) *string {
@@ -142,6 +167,10 @@ func gameFromGameDynamo(item gameDynamo) (games.Game, error) {
 	if err != nil {
 		return games.Game{}, err
 	}
+	loserNextGameID, err := stringPtrToUUIDPtr(item.LoserNextGameID)
+	if err != nil {
+		return games.Game{}, err
+	}
 	prevAID, err := stringPtrToUUIDPtr(item.PrevAID)
 	if err != nil {
 		return games.Game{}, err
@@ -152,25 +181,29 @@ func gameFromGameDynamo(item gameDynamo) (games.Game, error) {
 	}
 
 	return games.Game{
-		ID:           id,
-		EventID:      eventID,
-		GameNo:       item.GameNo,
-		Phase:        games.GamePhase(item.Phase),
-		Round:        item.Round,
-		Seq:          item.Seq,
-		Status:       games.GameStatus(item.Status),
-		SideA:        games.Side{TeamID: sideATeamID, IsBye: item.SideAIsBye},
-		SideB:        games.Side{TeamID: sideBTeamID, IsBye: item.SideBIsBye},
-		ScoreA:       item.ScoreA,
-		ScoreB:       item.ScoreB,
-		ForfeitSide:  stringPtrToSlotPtr(item.ForfeitSide),
-		NextGameID:   nextGameID,
-		NextGameSlot: stringPtrToSlotPtr(item.NextGameSlot),
-		PrevAID:      prevAID,
-		PrevBID:      prevBID,
-		Notes:        item.Notes,
-		StartTime:    item.StartTime,
-		Version:      item.Version,
+		ID:                id,
+		EventID:           eventID,
+		GameNo:            item.GameNo,
+		Phase:             games.GamePhase(item.Phase),
+		Round:             item.Round,
+		Seq:               item.Seq,
+		Status:            games.GameStatus(item.Status),
+		SideA:             games.Side{TeamID: sideATeamID, IsBye: item.SideAIsBye},
+		SideB:             games.Side{TeamID: sideBTeamID, IsBye: item.SideBIsBye},
+		ScoreA:            item.ScoreA,
+		ScoreB:            item.ScoreB,
+		ForfeitSide:       stringPtrToSlotPtr(item.ForfeitSide),
+		NextGameID:        nextGameID,
+		NextGameSlot:      stringPtrToSlotPtr(item.NextGameSlot),
+		LoserNextGameID:   loserNextGameID,
+		LoserNextGameSlot: stringPtrToSlotPtr(item.LoserNextGameSlot),
+		PrevAID:           prevAID,
+		PrevBID:           prevBID,
+		PrevAOutcome:      stringPtrToOutcome(item.PrevAOutcome),
+		PrevBOutcome:      stringPtrToOutcome(item.PrevBOutcome),
+		Notes:             item.Notes,
+		StartTime:         item.StartTime,
+		Version:           item.Version,
 	}, nil
 }
 
@@ -334,6 +367,20 @@ func deletableGameCondition(version int) expression.ConditionBuilder {
 
 func cancellationFailed(reasons []types.CancellationReason, index int) bool {
 	return index < len(reasons) && reasons[index].Code != nil && *reasons[index].Code == "ConditionalCheckFailed"
+}
+
+// cancellationConflict reports a row lost either its condition or the
+// transaction race. Both mean the caller's read is stale.
+func cancellationConflict(reasons []types.CancellationReason, index int) bool {
+	if index >= len(reasons) || reasons[index].Code == nil {
+		return false
+	}
+	switch *reasons[index].Code {
+	case "ConditionalCheckFailed", "TransactionConflict":
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *DB) writeGameTransaction(ctx context.Context, items []types.TransactWriteItem) error {
@@ -741,6 +788,164 @@ func (d *DB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, e
 		}
 		return err
 	}
+	return nil
+}
+
+// eventNotFinalizedCondition is the structural barrier that refuses any write
+// once the event row is FINALIZED.
+func eventNotFinalizedCondition() expression.ConditionBuilder {
+	return expression.Name("Status").AttributeNotExists().
+		Or(expression.Name("Status").NotEqual(expression.Value(string(events.EventStatusFinalized))))
+}
+
+// UpdateGameResultAdvancing writes a result plus every downstream slot fill
+// and the optional champion write in one transaction:
+//
+//   - the EVENT row is guarded not FINALIZED (a ConditionCheck, or the
+//     champion Update's condition when one is present),
+//   - the result row is a conditional put (Version + GameNo, as in
+//     UpdateGameChecked),
+//   - each target row is a conditional put of the caller's fresh read with its
+//     slot filled and its Version bumped,
+//   - a champion Set/Clear is an EVENT-row update in the same transaction.
+//
+// A downstream row that changed after the caller's read fails its Version
+// condition, so the whole transaction (result included) rolls back. That is
+// deliberate: advancing on top of a stale target would clobber an admin edit.
+func (d *DB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	if champion.Set != nil && champion.Clear {
+		return games.NewInvalidGameResultError("champion change cannot both set and clear", nil)
+	}
+
+	dynamoItem := newGameDynamo(game)
+	item, err := attributevalue.MarshalMap(dynamoItem)
+	if err != nil {
+		return games.NewFailedToTranslateToDBModelError("Failed to convert Game to gameDynamo", err)
+	}
+
+	putExpr := exprMustBuild(expression.NewBuilder().
+		WithCondition(existingEntityVersionConditional(dynamoItem.Version).
+			And(expression.Name("GameNo").Equal(expression.Value(dynamoItem.GameNo)))))
+
+	// DynamoDB allows at most one operation per item in a transaction, so the
+	// EVENT row cannot carry both a ConditionCheck and the champion Update.
+	// When a champion change is present, its Update carries the very same
+	// not-FINALIZED condition and replaces the standalone check; otherwise the
+	// check is index 0. Either way the result put is index 1 and target puts
+	// start at index 2.
+	transactItems := make([]types.TransactWriteItem, 0, len(advances)+2)
+	championIndex := -1
+	if champion.Set == nil && !champion.Clear {
+		checkExpr := exprMustBuild(expression.NewBuilder().
+			WithCondition(eventNotFinalizedCondition()))
+		transactItems = append(transactItems, types.TransactWriteItem{
+			ConditionCheck: &types.ConditionCheck{
+				TableName: aws.String(d.tableName),
+				Key: map[string]types.AttributeValue{
+					"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
+					"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
+				},
+				ConditionExpression:       checkExpr.Condition(),
+				ExpressionAttributeNames:  checkExpr.Names(),
+				ExpressionAttributeValues: checkExpr.Values(),
+			},
+		})
+	} else {
+		championIndex = len(transactItems)
+		cond := exprMustBuild(expression.NewBuilder().
+			WithCondition(eventNotFinalizedCondition()))
+		values := map[string]types.AttributeValue{
+			":one": &types.AttributeValueMemberN{Value: "1"},
+		}
+		update := "REMOVE ChampionTeamID ADD Version :one"
+		if champion.Set != nil {
+			update = "SET ChampionTeamID = :champion, Version = Version + :one"
+			values[":champion"] = &types.AttributeValueMemberS{Value: champion.Set.String()}
+		}
+		for k, v := range cond.Values() {
+			values[k] = v
+		}
+		transactItems = append(transactItems, types.TransactWriteItem{
+			Update: &types.Update{
+				TableName: aws.String(d.tableName),
+				Key: map[string]types.AttributeValue{
+					"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
+					"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
+				},
+				UpdateExpression:          aws.String(update),
+				ConditionExpression:       cond.Condition(),
+				ExpressionAttributeNames:  cond.Names(),
+				ExpressionAttributeValues: values,
+			},
+		})
+	}
+
+	transactItems = append(transactItems, types.TransactWriteItem{
+		Put: &types.Put{
+			TableName:                 aws.String(d.tableName),
+			Item:                      item,
+			ConditionExpression:       putExpr.Condition(),
+			ExpressionAttributeNames:  putExpr.Names(),
+			ExpressionAttributeValues: putExpr.Values(),
+		},
+	})
+
+	// Target puts start at index 2. Their indexes are computed from the item
+	// list so the cancellation mapping never hardcodes past the first two.
+	targetStart := len(transactItems)
+	for _, advance := range advances {
+		target := advance.Target
+		// The caller keeps the target's fresh-read Version; the write bumps
+		// it, and existingEntityVersionConditional expects the new version.
+		target.Version = advance.TargetVersion + 1
+		targetItem, err := attributevalue.MarshalMap(newGameDynamo(target))
+		if err != nil {
+			return games.NewFailedToTranslateToDBModelError("Failed to convert target Game to gameDynamo", err)
+		}
+		targetExpr := exprMustBuild(expression.NewBuilder().
+			WithCondition(existingEntityVersionConditional(target.Version)))
+		transactItems = append(transactItems, types.TransactWriteItem{
+			Put: &types.Put{
+				TableName:                 aws.String(d.tableName),
+				Item:                      targetItem,
+				ConditionExpression:       targetExpr.Condition(),
+				ExpressionAttributeNames:  targetExpr.Names(),
+				ExpressionAttributeValues: targetExpr.Values(),
+			},
+		})
+	}
+
+	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: transactItems,
+	})
+	if err != nil {
+		var transactionFailedErr *types.TransactionCanceledException
+		if errors.As(err, &transactionFailedErr) {
+			reasons := transactionFailedErr.CancellationReasons
+			if cancellationFailed(reasons, 0) {
+				return games.NewEventFinalizedError(fmt.Sprintf("Event %q is FINALIZED", eventID), err)
+			}
+			if cancellationConflict(reasons, 1) {
+				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently", game.GameNo), err)
+			}
+			for i := targetStart; i < targetStart+len(advances); i++ {
+				if cancellationConflict(reasons, i) {
+					return games.NewVersionConflictError("A downstream game changed concurrently; refetch and retry", err)
+				}
+			}
+			if championIndex >= 0 && cancellationFailed(reasons, championIndex) {
+				return games.NewEventFinalizedError(fmt.Sprintf("Event %q is FINALIZED", eventID), err)
+			}
+			return games.NewFailedToWriteError("Game result transaction failed", err)
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			return games.NewTimeoutError("UpdateGameResultAdvancing timed out")
+		}
+		return games.NewFailedToWriteError("Failed TransactWriteItems call", err)
+	}
+
 	return nil
 }
 

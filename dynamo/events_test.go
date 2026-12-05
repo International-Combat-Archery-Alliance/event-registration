@@ -977,3 +977,34 @@ func TestEventMediaStorage(t *testing.T) {
 		assert.Empty(t, actual.Media)
 	})
 }
+
+func TestEventChampionRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+
+	champion := uuid.New()
+	event := events.Event{
+		ID:             uuid.New(),
+		Name:           "Champion Event",
+		TimeZone:       time.UTC,
+		StartTime:      time.Now().UTC(),
+		EndTime:        time.Now().Add(time.Hour).UTC(),
+		Version:        1,
+		Status:         events.EventStatusInProgress,
+		ChampionTeamID: &champion,
+	}
+	require.NoError(t, db.CreateEvent(ctx, event))
+
+	got, err := db.GetEvent(ctx, event.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got.ChampionTeamID)
+	assert.Equal(t, champion, *got.ChampionTeamID)
+
+	got.ChampionTeamID = nil
+	got.Version++
+	require.NoError(t, db.UpdateEvent(ctx, got))
+
+	cleared, err := db.GetEvent(ctx, event.ID)
+	require.NoError(t, err)
+	assert.Nil(t, cleared.ChampionTeamID)
+}

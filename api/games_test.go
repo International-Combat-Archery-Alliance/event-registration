@@ -470,8 +470,6 @@ func TestGenerateRoundRobinReplaceScope(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
 
 	qualifying := scheduledGame(eventID, 1, 1, 1, a, b)
-	playoff := scheduledGame(eventID, 2, 1, 1, a, b)
-	playoff.Phase = games.GamePhasePlayoff
 
 	var deleted []int
 	format, replace := ROUNDROBIN, true
@@ -483,7 +481,7 @@ func TestGenerateRoundRobinReplaceScope(t *testing.T) {
 			return confirmedParticipations(eventID, teamIDs), nil
 		},
 		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
-			return []games.Game{qualifying, playoff}, nil
+			return []games.Game{qualifying}, nil
 		},
 		DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
 			deleted = gameNos

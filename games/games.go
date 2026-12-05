@@ -229,6 +229,32 @@ type Repository interface {
 	// row: the GameNo makes a stale result fail against a row regenerated at
 	// the same (phase, round, seq) slot, which is a different game.
 	UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game Game) error
+
+	// UpdateGameResultAdvancing writes a game result and, in the SAME
+	// transaction, fills the winner/loser destination slots and applies the
+	// champion write. Each target row is written from the caller's fresh read
+	// (Target) and conditional on TargetVersion, so a downstream game edited
+	// in the meantime fails the whole transaction instead of being clobbered.
+	UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, game Game, advances []ResultAdvancement, champion ChampionChange) error
+}
+
+// ResultAdvancement is a slot fill with the target row as read by the caller
+// just before the write. TargetVersion is the target's stored version; the
+// adapter puts the full Target item with Version bumped by one and conditions
+// on TargetVersion.
+type ResultAdvancement struct {
+	Advancement
+	Target        Game
+	TargetVersion int
+}
+
+// ChampionChange describes the event-row champion write that rides along with
+// a final's result. The zero value changes nothing; Set points at the winning
+// team; Clear removes a champion retracted by a result edit. Set and Clear are
+// mutually exclusive.
+type ChampionChange struct {
+	Set   *uuid.UUID
+	Clear bool
 }
 
 // Validate checks the game's structural invariants and status-specific

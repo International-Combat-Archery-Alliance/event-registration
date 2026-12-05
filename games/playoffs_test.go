@@ -544,6 +544,32 @@ func TestChampion(t *testing.T) {
 	})
 }
 
+func TestIsFinal(t *testing.T) {
+	seeds, _ := playoffSeeds(8)
+	bracket, err := GenerateSingleElimination(uuid.New(), seeds)
+	require.NoError(t, err)
+	rounds := bracketRounds(8)
+	final, ok := gameAt(bracket, rounds, 1)
+	require.True(t, ok)
+	third, ok := gameAt(bracket, rounds+1, 1)
+	require.True(t, ok)
+
+	for _, g := range bracket {
+		switch g.ID {
+		case final.ID:
+			assert.True(t, IsFinal(g), "the championship game is the final")
+		case third.ID:
+			assert.False(t, IsFinal(g), "the third-place game is not the final")
+		default:
+			assert.False(t, IsFinal(g), "round %d seq %d is not the final", g.Round, g.Seq)
+		}
+	}
+
+	t.Run("a qualifying game is never the final", func(t *testing.T) {
+		assert.False(t, IsFinal(validScheduledGame()))
+	})
+}
+
 func TestGameValidateFeedMetadata(t *testing.T) {
 	playoff := func() Game {
 		g := validScheduledGame()

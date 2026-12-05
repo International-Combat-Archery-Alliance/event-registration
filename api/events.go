@@ -291,11 +291,12 @@ func eventToApiEvent(event events.Event) (Event, error) {
 			NumRosteredPlayers: event.NumRosteredPlayers,
 			NumTotalPlayers:    event.NumTotalPlayers,
 		},
-		RulesDocLink: event.RulesDocLink,
-		ImageName:    event.ImageName,
-		Media:        eventMediaToApiMedia(event.Media),
-		Status:       &apiStatus,
-		Tiebreakers:  tiebreakersToApi(event.Tiebreakers),
+		RulesDocLink:   event.RulesDocLink,
+		ImageName:      event.ImageName,
+		Media:          eventMediaToApiMedia(event.Media),
+		Status:         &apiStatus,
+		Tiebreakers:    tiebreakersToApi(event.Tiebreakers),
+		ChampionTeamId: event.ChampionTeamID,
 	}, nil
 }
 

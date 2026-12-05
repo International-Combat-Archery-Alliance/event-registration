@@ -308,7 +308,7 @@ func Advancements(g Game) []Advancement {
 // false.
 func Champion(bracket []Game) (uuid.UUID, bool) {
 	for _, g := range bracket {
-		if !finalGame(g) {
+		if !IsFinal(g) {
 			continue
 		}
 		return Winner(g)
@@ -429,7 +429,7 @@ func ValidateBracket(games []Game) error {
 		}
 
 		switch {
-		case finalGame(*g):
+		case IsFinal(*g):
 			finals++
 		case thirdPlaceGame(*g):
 			thirds++
@@ -449,7 +449,9 @@ func ValidateBracket(games []Game) error {
 	return nil
 }
 
-func finalGame(g Game) bool {
+// IsFinal reports whether g is the championship final: a PLAYOFF game with no
+// onward winner or loser edge and no loser-fed slot.
+func IsFinal(g Game) bool {
 	return g.Phase == GamePhasePlayoff &&
 		g.NextGameID == nil && g.NextGameSlot == nil &&
 		g.LoserNextGameID == nil && g.LoserNextGameSlot == nil &&
@@ -542,7 +544,7 @@ func ComputePlacement(bracket []Game, qualifying []RankedTeam) ([]TeamPlacement,
 			third = g
 			continue
 		}
-		if finalGame(*g) {
+		if IsFinal(*g) {
 			final = g
 		}
 		if g.Round > championshipRound {
@@ -626,7 +628,7 @@ func ComputePlacement(bracket []Game, qualifying []RankedTeam) ([]TeamPlacement,
 	eliminatedByRound := map[int][]uuid.UUID{}
 	eliminated := map[uuid.UUID]struct{}{}
 	for _, g := range bracket {
-		if g.Status == GameStatusBye || thirdPlaceGame(g) || finalGame(g) {
+		if g.Status == GameStatusBye || thirdPlaceGame(g) || IsFinal(g) {
 			continue
 		}
 		var losers []uuid.UUID

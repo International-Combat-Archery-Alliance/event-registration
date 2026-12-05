@@ -49,6 +49,10 @@ type Event struct {
 	// Tiebreakers is the per-event ordered comparator for standings and Swiss
 	// pairing (D34). Empty means games.DefaultTiebreakOrder().
 	Tiebreakers games.TiebreakOrder
+	// ChampionTeamID is the server-set winner of the playoff final. It is
+	// server state like Status: a PATCH carries it forward and can never set
+	// or clear it.
+	ChampionTeamID *uuid.UUID
 }
 
 type EventMediaType string
@@ -205,6 +209,7 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		ScheduleGeneration: existingEvent.ScheduleGeneration,
 		LastGameNo:         existingEvent.LastGameNo,
 		Tiebreakers:        event.Tiebreakers,
+		ChampionTeamID:     existingEvent.ChampionTeamID,
 	}
 
 	err = repo.UpdateEvent(ctx, updatedEvent)
