@@ -239,6 +239,15 @@ func validateFinalizePrecondition(storedGames []games.Game) error {
 
 	var unresolved []string
 	for _, g := range storedGames {
+		if g.Phase == games.GamePhasePlayoff {
+			// Bracket semantics: a CANCELLED playoff game can never produce a
+			// placement, so it blocks finalize even though a qualifying
+			// CANCELLED game is settled (games.PlayoffResolved, RFC-0003 §6).
+			if !games.PlayoffResolved(g.Status) {
+				unresolved = append(unresolved, fmt.Sprintf("game %d (%s)", g.GameNo, g.Status))
+			}
+			continue
+		}
 		if !g.Status.Resolved() {
 			unresolved = append(unresolved, fmt.Sprintf("game %d (%s)", g.GameNo, g.Status))
 		}

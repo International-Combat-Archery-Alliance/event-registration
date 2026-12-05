@@ -697,11 +697,22 @@ type TeamPlacement struct {
 // SCHEDULED/IN_PROGRESS are not resolved for a bracket. Finalize (a later
 // workstream) must use this predicate, not GameStatus.Resolved(): a cancelled
 // playoff game has no winner and cannot feed placement.
+// PlayoffResolved reports whether a single playoff game's status settles the
+// bracket. CANCELLED is deliberately excluded: a cancelled bracket game can
+// never produce a placement, so finalize and placement must refuse it, unlike
+// a qualifying game where CANCELLED is a settled outcome (RFC-0002 §5).
+func PlayoffResolved(s GameStatus) bool {
+	switch s {
+	case GameStatusCompleted, GameStatusForfeit, GameStatusDoubleForfeit, GameStatusBye:
+		return true
+	default:
+		return false
+	}
+}
+
 func BracketResolved(bracket []Game) bool {
 	for _, g := range bracket {
-		switch g.Status {
-		case GameStatusCompleted, GameStatusForfeit, GameStatusDoubleForfeit, GameStatusBye:
-		default:
+		if !PlayoffResolved(g.Status) {
 			return false
 		}
 	}

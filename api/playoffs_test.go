@@ -512,12 +512,12 @@ func TestPlayoffResultAdvancesSlots(t *testing.T) {
 		PutEventsV1EventIdGamesGameNoResultRequestObject{
 			EventId: eventID,
 			GameNo:  semi.GameNo,
-			Body:    &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(10), ScoreB: ptrInt(5), Version: semi.Version},
+			Body:    &GameResultRequest{Status: GameStatusCOMPLETED, ScoreA: ptrInt(10), ScoreB: ptrInt(5), Version: semi.Version},
 		})
 	require.NoError(t, err)
 	switch r := resp.(type) {
 	case PutEventsV1EventIdGamesGameNoResult200JSONResponse:
-		assert.Equal(t, COMPLETED, r.Game.Status)
+		assert.Equal(t, GameStatusCOMPLETED, r.Game.Status)
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
@@ -635,7 +635,7 @@ func TestPlayoffResultCorrectionAndRetraction(t *testing.T) {
 			PutEventsV1EventIdGamesGameNoResultRequestObject{
 				EventId: eventID,
 				GameNo:  semi.GameNo,
-				Body:    &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(4), ScoreB: ptrInt(10), Version: semi.Version},
+				Body:    &GameResultRequest{Status: GameStatusCOMPLETED, ScoreA: ptrInt(4), ScoreB: ptrInt(10), Version: semi.Version},
 			})
 		require.NoError(t, err)
 		switch resp.(type) {
@@ -675,7 +675,7 @@ func TestPlayoffResultCorrectionAndRetraction(t *testing.T) {
 			PutEventsV1EventIdGamesGameNoResultRequestObject{
 				EventId: eventID,
 				GameNo:  semi.GameNo,
-				Body:    &GameResultRequest{Status: SCHEDULED, Version: semi.Version},
+				Body:    &GameResultRequest{Status: GameStatusSCHEDULED, Version: semi.Version},
 			})
 		require.NoError(t, err)
 		switch resp.(type) {
@@ -717,7 +717,7 @@ func TestPlayoffResultCorrectionAndRetraction(t *testing.T) {
 			PutEventsV1EventIdGamesGameNoResultRequestObject{
 				EventId: eventID,
 				GameNo:  semi.GameNo,
-				Body:    &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(4), ScoreB: ptrInt(10), Version: semi.Version},
+				Body:    &GameResultRequest{Status: GameStatusCOMPLETED, ScoreA: ptrInt(4), ScoreB: ptrInt(10), Version: semi.Version},
 			})
 		require.NoError(t, err)
 		switch resp.(type) {
@@ -753,7 +753,7 @@ func TestPlayoffFinalChampionSetAndClear(t *testing.T) {
 			PutEventsV1EventIdGamesGameNoResultRequestObject{
 				EventId: eventID,
 				GameNo:  final.GameNo,
-				Body:    &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(11), ScoreB: ptrInt(4), Version: final.Version},
+				Body:    &GameResultRequest{Status: GameStatusCOMPLETED, ScoreA: ptrInt(11), ScoreB: ptrInt(4), Version: final.Version},
 			})
 		require.NoError(t, err)
 		switch resp.(type) {
@@ -788,7 +788,7 @@ func TestPlayoffFinalChampionSetAndClear(t *testing.T) {
 			PutEventsV1EventIdGamesGameNoResultRequestObject{
 				EventId: eventID,
 				GameNo:  final.GameNo,
-				Body:    &GameResultRequest{Status: SCHEDULED, Version: final.Version},
+				Body:    &GameResultRequest{Status: GameStatusSCHEDULED, Version: final.Version},
 			})
 		require.NoError(t, err)
 		switch resp.(type) {
@@ -828,7 +828,7 @@ func TestQualifyingResultLockedByBracket(t *testing.T) {
 		PutEventsV1EventIdGamesGameNoResultRequestObject{
 			EventId: eventID,
 			GameNo:  stored.GameNo,
-			Body:    &GameResultRequest{Status: SCHEDULED, Version: stored.Version},
+			Body:    &GameResultRequest{Status: GameStatusSCHEDULED, Version: stored.Version},
 		})
 	require.NoError(t, err)
 	switch r := resp.(type) {
@@ -870,7 +870,7 @@ func TestQualifyingResultWithoutBracketUsesCheckedUpdate(t *testing.T) {
 		PutEventsV1EventIdGamesGameNoResultRequestObject{
 			EventId: eventID,
 			GameNo:  stored.GameNo,
-			Body:    &GameResultRequest{Status: SCHEDULED, Version: stored.Version},
+			Body:    &GameResultRequest{Status: GameStatusSCHEDULED, Version: stored.Version},
 		})
 	require.NoError(t, err)
 	switch resp.(type) {

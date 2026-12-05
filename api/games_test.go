@@ -1369,7 +1369,7 @@ func TestGameResultEndpoint(t *testing.T) {
 		stored := scheduledGame(eventID, 2, 1, 1, a, b)
 		stored.Phase = games.GamePhasePlayoff
 		mock, written := newMock(stored)
-		body := &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(7), ScoreB: ptrInt(7), Version: 1}
+		body := &GameResultRequest{Status: GameStatusCOMPLETED, ScoreA: ptrInt(7), ScoreB: ptrInt(7), Version: 1}
 		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
 			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
 		require.NoError(t, err)
@@ -1387,7 +1387,7 @@ func TestGameResultEndpoint(t *testing.T) {
 		stored := scheduledGame(eventID, 2, 1, 1, a, b)
 		stored.Phase = games.GamePhasePlayoff
 		mock, _ := newMock(stored)
-		body := &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(9), ScoreB: ptrInt(7), Version: 1}
+		body := &GameResultRequest{Status: GameStatusCOMPLETED, ScoreA: ptrInt(9), ScoreB: ptrInt(7), Version: 1}
 		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
 			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
 		require.NoError(t, err)
@@ -1401,7 +1401,7 @@ func TestGameResultEndpoint(t *testing.T) {
 	t.Run("qualifying ties remain allowed", func(t *testing.T) {
 		stored := scheduledGame(eventID, 2, 1, 1, a, b)
 		mock, written := newMock(stored)
-		body := &GameResultRequest{Status: COMPLETED, ScoreA: ptrInt(7), ScoreB: ptrInt(7), Version: 1}
+		body := &GameResultRequest{Status: GameStatusCOMPLETED, ScoreA: ptrInt(7), ScoreB: ptrInt(7), Version: 1}
 		resp, err := gamesTestAPI(mock).PutEventsV1EventIdGamesGameNoResult(gamesCtx(),
 			PutEventsV1EventIdGamesGameNoResultRequestObject{EventId: eventID, GameNo: 2, Body: body})
 		require.NoError(t, err)
