@@ -72,8 +72,32 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 			Message: "Only SINGLE_ELIMINATION is supported",
 		}, nil
 	}
+	if request.Body.NumTeams != nil {
+		n := *request.Body.NumTeams
+		if n < minPlayoffTeams || n > maxPlayoffTeams {
+			return PostEventsV1EventIdPlayoffsGenerate400JSONResponse{
+				Code:    InvalidBody,
+				Message: fmt.Sprintf("numTeams must be between %d and %d", minPlayoffTeams, maxPlayoffTeams),
+			}, nil
+		}
+	}
 
-	existing, err := a.db.ListGamesForEvent(ctx, request.EventId)
+	// The bracket marker epoch is granted BEFORE the seed snapshot is taken.
+	// From this point on every qualifying write is structurally refused, so
+	// the strongly-consistent read below is the final standings: nothing can
+	// change the seeds between that read and the bracket write. (Without the
+	// marker-first order, a qualifying result committing between the read and
+	// the marker would silently corrupt the seeds.)
+	epoch, err := a.db.BeginPlayoffWrite(ctx, event.ID, event.Version)
+	if err != nil {
+		return a.playoffGenerateErrorResponse(span, logger, err), nil
+	}
+
+	existing, err := a.db.ListGamesForEventConsistent(ctx, request.EventId)
+	if err != nil {
+		return a.playoffGenerateErrorResponse(span, logger, err), nil
+	}
+	participations, err := a.db.ListParticipationsForEventConsistent(ctx, request.EventId)
 	if err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
@@ -98,7 +122,16 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 		}, nil
 	}
 
-	ranked, err := a.rankedQualifying(ctx, event, existing)
+	// Names feed the standings' NAME tiebreak (D34 allows it), so the seed
+	// derivation must use the same joined names the standings endpoint shows.
+	// The union also covers the response conversion below: one fetch total.
+	nameIDs := teamIDsInGames(existing)
+	for _, p := range participations {
+		nameIDs = appendUniqueUUID(nameIDs, p.TeamID)
+	}
+	names := a.teamNames(ctx, nameIDs)
+
+	ranked, err := computeRankedQualifying(event, existing, participations, names)
 	if err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
@@ -120,12 +153,6 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 
 	if request.Body.NumTeams != nil {
 		n := *request.Body.NumTeams
-		if n < minPlayoffTeams || n > maxPlayoffTeams {
-			return PostEventsV1EventIdPlayoffsGenerate400JSONResponse{
-				Code:    InvalidBody,
-				Message: fmt.Sprintf("numTeams must be between %d and %d", minPlayoffTeams, maxPlayoffTeams),
-			}, nil
-		}
 		if n > len(seeds) {
 			return PostEventsV1EventIdPlayoffsGenerate409JSONResponse{
 				Code:    Conflict,
@@ -170,11 +197,6 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	}
 	lastGameNo := next + len(bracket) - 1
 
-	epoch, err := a.db.BeginPlayoffWrite(ctx, event.ID, event.Version)
-	if err != nil {
-		return a.playoffGenerateErrorResponse(span, logger, err), nil
-	}
-
 	deleteNumbers := playoffGameNumbers(existing)
 	if len(deleteNumbers) > 0 {
 		if err := a.db.DeleteGames(ctx, event.ID, epoch, deleteNumbers); err != nil {
@@ -192,7 +214,8 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 		}
 	}
 
-	names := a.teamNames(ctx, teamIDsInGames(bracket))
+	// The names map fetched above already covers every bracket team, so the
+	// response conversion reuses it.
 	resp := make([]Game, 0, len(bracket))
 	for _, g := range bracket {
 		conv, err := gameToApiGame(g, names)
@@ -342,18 +365,6 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 		ChampionTeamId: champion,
 		Placement:      placement,
 	}, nil
-}
-
-// rankedQualifying derives the same standings order the public standings
-// endpoint exposes and drops DNS rows, so playoff seeding and placement share
-// one authority. Names are cosmetic for standings, so the seeding path may
-// pass nil and let the caller fetch them once for its response.
-func (a *API) rankedQualifying(ctx context.Context, event events.Event, allGames []games.Game) ([]games.RankedTeam, error) {
-	participations, err := a.db.ListParticipationsForEvent(ctx, event.ID)
-	if err != nil {
-		return nil, err
-	}
-	return computeRankedQualifying(event, allGames, participations, nil)
 }
 
 // computeRankedQualifying is the pure authority shared by generation and the

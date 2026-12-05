@@ -250,6 +250,14 @@ func (d *DB) GetParticipation(ctx context.Context, eventID, teamID uuid.UUID) (t
 }
 
 func (d *DB) ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+	return d.listParticipationsForEvent(ctx, eventID, false)
+}
+
+func (d *DB) ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+	return d.listParticipationsForEvent(ctx, eventID, true)
+}
+
+func (d *DB) listParticipationsForEvent(ctx context.Context, eventID uuid.UUID, consistent bool) ([]teams.Participation, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
@@ -267,6 +275,7 @@ func (d *DB) ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) 
 	for {
 		out, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
 			TableName:                 aws.String(d.tableName),
+			ConsistentRead:            aws.Bool(consistent),
 			KeyConditionExpression:    expr.KeyCondition(),
 			ExpressionAttributeNames:  expr.Names(),
 			ExpressionAttributeValues: expr.Values(),

@@ -168,6 +168,12 @@ type Repository interface {
 	GetGameByNumber(ctx context.Context, eventID uuid.UUID, gameNo int) (Game, error)
 	ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]Game, error)
 
+	// ListGamesForEventConsistent reads with strong consistency. Playoff
+	// generation uses it to re-derive the seed standings AFTER the bracket
+	// marker epoch is granted, so a qualifying result committed just before
+	// the marker is never missed by an eventually-consistent read.
+	ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]Game, error)
+
 	// BeginScheduleWrite is the epoch grant for a multi-step schedule write
 	// (generate): it increments the EVENT item's ScheduleGeneration and
 	// Version only when the event still carries expectedVersion and is not

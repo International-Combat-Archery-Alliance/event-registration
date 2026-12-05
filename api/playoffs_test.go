@@ -105,6 +105,83 @@ func TestPlayoffsGenerateHappyPath(t *testing.T) {
 	}
 }
 
+func TestPlayoffsGenerateSeedsFromPostMarkerConsistentRead(t *testing.T) {
+	eventID := uuid.New()
+	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+
+	// The consistent read's standings: A beats B and C, B beats C, so the
+	// seed order is A(1), B(2), C(3). A stale pre-marker read would see
+	// every game unresolved (no seeds at all).
+	fresh := []games.Game{
+		completedQualifyingGame(eventID, 1, 1, 1, teamIDs[0], teamIDs[1], 10, 5),
+		completedQualifyingGame(eventID, 2, 1, 2, teamIDs[0], teamIDs[2], 10, 5),
+		completedQualifyingGame(eventID, 3, 2, 1, teamIDs[1], teamIDs[2], 10, 5),
+	}
+
+	var calls []string
+	var created []games.Game
+	mock := &mockDB{
+		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+		},
+		ListParticipationsForEventConsistentFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			calls = append(calls, "participations")
+			return confirmedParticipations(eventID, teamIDs), nil
+		},
+		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+			calls = append(calls, "games-eventual")
+			return nil, nil
+		},
+		ListGamesForEventConsistentFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+			calls = append(calls, "games-consistent")
+			return fresh, nil
+		},
+		BeginPlayoffWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
+			calls = append(calls, "marker")
+			return expectedVersion + 1, nil
+		},
+		ReserveGameNumbersFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error) {
+			return expectedVersion + 1, nil
+		},
+		CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
+			created = gameList
+			return nil
+		},
+		GetTeamFunc: testTeamNames(),
+	}
+
+	resp, err := gamesTestAPI(mock).PostEventsV1EventIdPlayoffsGenerate(gamesCtx(),
+		PostEventsV1EventIdPlayoffsGenerateRequestObject{EventId: eventID, Body: &PlayoffGenerateRequest{Type: SINGLEELIMINATION}})
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case PostEventsV1EventIdPlayoffsGenerate200JSONResponse:
+		require.Len(t, r.Games, 3, "three seeds: bye game, semifinal, final")
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
+
+	require.Len(t, created, 3)
+	// Seed 1 is A, so A gets the bye row and B(2) v C(3) is the real
+	// round-one game.
+	bye := playoffGameAt(t, created, 1, 1)
+	assert.Equal(t, games.GameStatusBye, bye.Status)
+	require.NotNil(t, bye.SideA.TeamID)
+	assert.Equal(t, teamIDs[0], *bye.SideA.TeamID)
+	semi := playoffGameAt(t, created, 1, 2)
+	require.NotNil(t, semi.SideA.TeamID)
+	require.NotNil(t, semi.SideB.TeamID)
+	assert.Equal(t, teamIDs[1], *semi.SideA.TeamID)
+	assert.Equal(t, teamIDs[2], *semi.SideB.TeamID)
+
+	// The marker epoch is granted BEFORE any snapshot is taken, and the
+	// snapshot comes from the strongly-consistent read: the handler never
+	// touches the eventually-consistent list.
+	assert.Equal(t, "marker", calls[0], "the playoff marker must precede the seed snapshot")
+	assert.NotContains(t, calls, "games-eventual")
+	assert.Contains(t, calls, "games-consistent")
+	assert.Contains(t, calls, "participations")
+}
+
 func TestPlayoffsGenerateRejections(t *testing.T) {
 	eventID := uuid.New()
 	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}

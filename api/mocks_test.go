@@ -138,37 +138,39 @@ func ctxWithLogger(ctx context.Context, logger *slog.Logger) context.Context {
 var _ DB = &mockDB{}
 
 type mockDB struct {
-	GetEventsFunc                     func(ctx context.Context, limit int32, cursor *string) (events.GetEventsResponse, error)
-	CreateEventFunc                   func(ctx context.Context, event events.Event) error
-	GetEventFunc                      func(ctx context.Context, id uuid.UUID) (events.Event, error)
-	UpdateEventFunc                   func(ctx context.Context, event events.Event) error
-	CreateRegistrationFunc            func(ctx context.Context, registration registration.Registration, event events.Event) error
-	GetAllRegistrationsForEventFunc   func(ctx context.Context, eventID uuid.UUID, limit int32, cursor *string) (registration.GetAllRegistrationsResponse, error)
-	CreateRegistrationWithPaymentFunc func(ctx context.Context, reg registration.Registration, intent registration.RegistrationIntent, event events.Event) error
-	GetRegistrationFunc               func(ctx context.Context, eventId uuid.UUID, email string) (registration.Registration, error)
-	UpdateRegistrationToPaidFunc      func(ctx context.Context, reg registration.Registration) error
-	DeleteExpiredRegistrationFunc     func(ctx context.Context, registration registration.Registration, intent registration.RegistrationIntent, event events.Event) error
-	GetRegistrationIntentFunc         func(ctx context.Context, eventId uuid.UUID, email string) (registration.RegistrationIntent, error)
-	CreateTeamFunc                    func(ctx context.Context, team teams.Team) error
-	GetTeamFunc                       func(ctx context.Context, id uuid.UUID) (teams.Team, error)
-	UpdateTeamFunc                    func(ctx context.Context, team teams.Team, previousName string, expectedVersion int) (teams.Team, error)
-	SeedParticipationFunc             func(ctx context.Context, participation teams.Participation, history teams.TeamHistory, expectedEventVersion int) error
-	GetParticipationFunc              func(ctx context.Context, eventID, teamID uuid.UUID) (teams.Participation, error)
-	ListParticipationsForEventFunc    func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error)
-	RemoveParticipationFunc           func(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error
-	ListTeamsFunc                     func(ctx context.Context, limit int32, cursor *string) (teams.GetTeamsResponse, error)
-	GetGameByNumberFunc               func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error)
-	ListGamesForEventFunc             func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
-	CreateGamesFunc                   func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error
-	UpdateGameCheckedFunc             func(ctx context.Context, eventID uuid.UUID, game games.Game) error
-	UpdateGameResultAdvancingFunc     func(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error
-	DeleteGamesFunc                   func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
-	BeginScheduleWriteFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
-	BeginPlayoffWriteFunc             func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
-	ReserveGameNumbersFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
-	CreateScheduledGameFunc           func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
-	DeleteScheduledGameFunc           func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
-	UpdateGameScheduleCheckedFunc     func(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error
+	GetEventsFunc                            func(ctx context.Context, limit int32, cursor *string) (events.GetEventsResponse, error)
+	CreateEventFunc                          func(ctx context.Context, event events.Event) error
+	GetEventFunc                             func(ctx context.Context, id uuid.UUID) (events.Event, error)
+	UpdateEventFunc                          func(ctx context.Context, event events.Event) error
+	CreateRegistrationFunc                   func(ctx context.Context, registration registration.Registration, event events.Event) error
+	GetAllRegistrationsForEventFunc          func(ctx context.Context, eventID uuid.UUID, limit int32, cursor *string) (registration.GetAllRegistrationsResponse, error)
+	CreateRegistrationWithPaymentFunc        func(ctx context.Context, reg registration.Registration, intent registration.RegistrationIntent, event events.Event) error
+	GetRegistrationFunc                      func(ctx context.Context, eventId uuid.UUID, email string) (registration.Registration, error)
+	UpdateRegistrationToPaidFunc             func(ctx context.Context, reg registration.Registration) error
+	DeleteExpiredRegistrationFunc            func(ctx context.Context, registration registration.Registration, intent registration.RegistrationIntent, event events.Event) error
+	GetRegistrationIntentFunc                func(ctx context.Context, eventId uuid.UUID, email string) (registration.RegistrationIntent, error)
+	CreateTeamFunc                           func(ctx context.Context, team teams.Team) error
+	GetTeamFunc                              func(ctx context.Context, id uuid.UUID) (teams.Team, error)
+	UpdateTeamFunc                           func(ctx context.Context, team teams.Team, previousName string, expectedVersion int) (teams.Team, error)
+	SeedParticipationFunc                    func(ctx context.Context, participation teams.Participation, history teams.TeamHistory, expectedEventVersion int) error
+	GetParticipationFunc                     func(ctx context.Context, eventID, teamID uuid.UUID) (teams.Participation, error)
+	ListParticipationsForEventFunc           func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error)
+	ListParticipationsForEventConsistentFunc func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error)
+	RemoveParticipationFunc                  func(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error
+	ListTeamsFunc                            func(ctx context.Context, limit int32, cursor *string) (teams.GetTeamsResponse, error)
+	GetGameByNumberFunc                      func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error)
+	ListGamesForEventFunc                    func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
+	ListGamesForEventConsistentFunc          func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
+	CreateGamesFunc                          func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error
+	UpdateGameCheckedFunc                    func(ctx context.Context, eventID uuid.UUID, game games.Game) error
+	UpdateGameResultAdvancingFunc            func(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error
+	DeleteGamesFunc                          func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
+	BeginScheduleWriteFunc                   func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
+	BeginPlayoffWriteFunc                    func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
+	ReserveGameNumbersFunc                   func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
+	CreateScheduledGameFunc                  func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
+	DeleteScheduledGameFunc                  func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
+	UpdateGameScheduleCheckedFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error
 }
 
 func (m *mockDB) DeleteExpiredRegistration(ctx context.Context, registration registration.Registration, intent registration.RegistrationIntent, event events.Event) error {
@@ -258,6 +260,13 @@ func (m *mockDB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.U
 	return nil
 }
 
+func (m *mockDB) ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+	if m.ListParticipationsForEventConsistentFunc != nil {
+		return m.ListParticipationsForEventConsistentFunc(ctx, eventID)
+	}
+	return m.ListParticipationsForEventFunc(ctx, eventID)
+}
+
 func (m *mockDB) ListTeams(ctx context.Context, limit int32, cursor *string) (teams.GetTeamsResponse, error) {
 	return m.ListTeamsFunc(ctx, limit, cursor)
 }
@@ -271,6 +280,13 @@ func (m *mockDB) ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]ga
 		return m.ListGamesForEventFunc(ctx, eventID)
 	}
 	return nil, nil
+}
+
+func (m *mockDB) ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+	if m.ListGamesForEventConsistentFunc != nil {
+		return m.ListGamesForEventConsistentFunc(ctx, eventID)
+	}
+	return m.ListGamesForEvent(ctx, eventID)
 }
 
 func (m *mockDB) CreateGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {

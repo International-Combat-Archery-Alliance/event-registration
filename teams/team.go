@@ -114,6 +114,9 @@ type Repository interface {
 	// row in one transaction. A missing participation row is reported as
 	// PARTICIPATION_DOES_NOT_EXIST.
 	RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error
+	// ListParticipationsForEventConsistent is the strongly-consistent read
+	// used by playoff generation after the bracket marker epoch is granted.
+	ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]Participation, error)
 }
 
 // GetTeamsResponse is one page of the name-sorted team directory.

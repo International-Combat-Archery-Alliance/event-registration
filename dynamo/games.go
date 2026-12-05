@@ -222,13 +222,14 @@ func gameFromGameDynamo(item gameDynamo) (games.Game, error) {
 // queryGamesForEvent reads the whole GAME# partition for an event. Game SKs
 // carry phase/round/seq, not the game UUID, so ID lookups filter in code;
 // partitions stay small (a 16-team round robin is 120 games).
-func (d *DB) queryGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]gameDynamo, error) {
+func (d *DB) queryGamesForEvent(ctx context.Context, eventID uuid.UUID, consistent bool) ([]gameDynamo, error) {
 	var items []gameDynamo
 	var startKey map[string]types.AttributeValue
 
 	for {
 		out, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
 			TableName:              aws.String(d.tableName),
+			ConsistentRead:         aws.Bool(consistent),
 			KeyConditionExpression: aws.String("PK = :pk"),
 			ExpressionAttributeValues: map[string]types.AttributeValue{
 				":pk": &types.AttributeValueMemberS{Value: gamePK(eventID)},
@@ -277,7 +278,7 @@ func (d *DB) GetGameByNumber(ctx context.Context, eventID uuid.UUID, gameNo int)
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	items, err := d.queryGamesForEvent(ctx, eventID)
+	items, err := d.queryGamesForEvent(ctx, eventID, false)
 	if err != nil {
 		return games.Game{}, err
 	}
@@ -296,10 +297,18 @@ func (d *DB) GetGameByNumber(ctx context.Context, eventID uuid.UUID, gameNo int)
 }
 
 func (d *DB) ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+	return d.listGamesForEvent(ctx, eventID, false)
+}
+
+func (d *DB) ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+	return d.listGamesForEvent(ctx, eventID, true)
+}
+
+func (d *DB) listGamesForEvent(ctx context.Context, eventID uuid.UUID, consistent bool) ([]games.Game, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	items, err := d.queryGamesForEvent(ctx, eventID)
+	items, err := d.queryGamesForEvent(ctx, eventID, consistent)
 	if err != nil {
 		return nil, err
 	}
@@ -547,7 +556,7 @@ func (d *DB) DeleteGames(ctx context.Context, eventID uuid.UUID, epochVersion in
 		return nil
 	}
 
-	items, err := d.queryGamesForEvent(ctx, eventID)
+	items, err := d.queryGamesForEvent(ctx, eventID, false)
 	if err != nil {
 		return err
 	}
