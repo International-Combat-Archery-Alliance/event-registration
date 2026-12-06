@@ -135,6 +135,19 @@ func newTeamHistoryDynamo(h teams.TeamHistory) teamHistoryDynamo {
 	}
 }
 
+// participationRowConflict classifies a cancellation on the participation and
+// history actions. Conditional failures keep the caller's not-found or
+// already-exists meaning; a transaction race is retryable.
+func participationRowConflict(reasons []types.CancellationReason, conditionalErr error, cause error) error {
+	if cancellationFailed(reasons, 0) || cancellationFailed(reasons, 1) {
+		return conditionalErr
+	}
+	if cancellationConflict(reasons, 0) || cancellationConflict(reasons, 1) {
+		return teams.NewVersionConflictError("Participation changed concurrently; retry", cause)
+	}
+	return nil
+}
+
 func (d *DB) SeedParticipation(ctx context.Context, participation teams.Participation, history teams.TeamHistory, expectedEventVersion int) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -195,7 +208,7 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
-			if cancellationFailed(reasons, 2) {
+			if cancellationConflict(reasons, 2) {
 				if phase, ok := d.eventPhase(ctx, participation.EventID); ok &&
 					(phase == events.EventPhasePlayoffs || phase == events.EventPhaseFinalized) {
 					return teams.NewQualifyingLockedError(
@@ -204,9 +217,11 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 				return teams.NewVersionConflictError(
 					fmt.Sprintf("Event %q participation changed concurrently", participation.EventID), err)
 			}
-			if cancellationFailed(reasons, 0) || cancellationFailed(reasons, 1) {
-				return teams.NewParticipationAlreadyExistsError(
-					fmt.Sprintf("Team %q already participates in event %q", participation.TeamID, participation.EventID), err)
+			if rowErr := participationRowConflict(reasons,
+				teams.NewParticipationAlreadyExistsError(
+					fmt.Sprintf("Team %q already participates in event %q", participation.TeamID, participation.EventID), err),
+				err); rowErr != nil {
+				return rowErr
 			}
 			return teams.NewFailedToWriteError("Seed participation transaction failed", err)
 		} else if errors.Is(err, context.DeadlineExceeded) {
@@ -369,11 +384,13 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
-			if cancellationFailed(reasons, 0) {
-				return teams.NewParticipationDoesNotExistError(
-					fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err)
+			if rowErr := participationRowConflict(reasons,
+				teams.NewParticipationDoesNotExistError(
+					fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err),
+				err); rowErr != nil {
+				return rowErr
 			}
-			if cancellationFailed(reasons, 2) {
+			if cancellationConflict(reasons, 2) {
 				if phase, ok := d.eventPhase(ctx, eventID); ok &&
 					(phase == events.EventPhasePlayoffs || phase == events.EventPhaseFinalized) {
 					return teams.NewQualifyingLockedError(

@@ -85,7 +85,7 @@ func (a *API) GetEventsV1EventIdStandings(ctx context.Context, request GetEvents
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	event, found, err := a.loadEvent(ctx, request.EventId)
+	event, found, err := a.loadEventConsistent(ctx, request.EventId)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -101,6 +101,56 @@ func (a *API) GetEventsV1EventIdStandings(ctx context.Context, request GetEvents
 			Code:    NotFound,
 			Message: "Event not found",
 		}, nil
+	}
+
+	// A finalized event has one official record. Serve it verbatim: deriving
+	// from current games, participations, bracket rows, or team names would
+	// let later edits rewrite history.
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
+		final, ok, err := a.db.GetFinalStandings(ctx, request.EventId)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			logger.Error("Failed to fetch final standings", "error", err)
+
+			return GetEventsV1EventIdStandings500JSONResponse{
+				Code:    InternalError,
+				Message: "Failed to get standings",
+			}, nil
+		}
+		if !ok {
+			span.SetStatus(codes.Error, "finalized event has no final standings snapshot")
+			logger.Error("Finalized event has no final standings snapshot", "event-id", request.EventId.String())
+
+			return GetEventsV1EventIdStandings500JSONResponse{
+				Code:    InternalError,
+				Message: "Failed to get standings",
+			}, nil
+		}
+
+		resp := make([]Standing, 0, len(final.Entries))
+		for _, entry := range final.Entries {
+			name := entry.TeamName
+			if name == "" {
+				name = entry.TeamID.String()
+			}
+			resp = append(resp, Standing{
+				TeamId:         entry.TeamID,
+				TeamName:       name,
+				Gp:             entry.GP,
+				Wins:           entry.Wins,
+				Draws:          entry.Draws,
+				Losses:         entry.Losses,
+				Pf:             entry.PF,
+				Pa:             entry.PA,
+				Net:            entry.Net,
+				QualifyingRank: entry.QualifyingRank,
+				Dns:            entry.DNS,
+				Placement:      entry.Placement,
+			})
+		}
+
+		return GetEventsV1EventIdStandings200JSONResponse{Standings: resp}, nil
 	}
 	order, err := tiebreakOrderForEvent(event)
 	if err != nil {
@@ -430,7 +480,7 @@ func buildRoundRobin(eventID uuid.UUID, body GenerateRequest, existing []games.G
 	if err != nil {
 		return generatedSchedule{}, err
 	}
-	generated, preserved, err := preserveRecordedResults(generated, existing)
+	generated, preserved, err := preserveRecordedResults(generated, existing, nil)
 	if err != nil {
 		return generatedSchedule{}, err
 	}
@@ -476,8 +526,9 @@ func buildSwiss(ctx context.Context, eventID uuid.UUID, body GenerateRequest, ex
 	}
 	// Recorded results in the regenerated round are part of the round, not
 	// input to its pairing (only prior rounds feed standings): keep a result
-	// whose slot still holds the same pairing, and refuse a mismatch.
-	generated, preserved, err := preserveRecordedResults(generated, existing)
+	// whose slot still holds the same pairing, refuse a mismatch, and carry
+	// any recorded result at a non-generated slot in this round forward.
+	generated, preserved, err := preserveRecordedResults(generated, existing, &round)
 	if err != nil {
 		return generatedSchedule{}, err
 	}
@@ -628,33 +679,50 @@ func qualifyingGamesWithoutRound(existing []games.Game, round int) []games.Game 
 	return out
 }
 
-// preserveRecordedResults splits a generated schedule around recorded results:
-// a generated game whose (round, seq) slot holds a result with the same
+// preserveRecordedResults splits a generated schedule around recorded results.
+// A generated game whose (round, seq) slot holds a result with the same
 // pairing is dropped from the generated set and returned in preserved (the
 // result already settles that game). A different pairing at the same slot
 // means the regenerated schedule disagrees with what was actually played, so
-// the request is refused before any staging.
-func preserveRecordedResults(generated, existing []games.Game) (remaining, preserved []games.Game, err error) {
+// the request is refused before any staging. Every recorded result in scope is
+// preserved exactly once: results at slots the generator did not produce are
+// carried forward too. A non-nil round limits the scope to one Swiss round,
+// because other rounds are already carried by the target's prior games.
+func preserveRecordedResults(generated, existing []games.Game, round *int) (remaining, preserved []games.Game, err error) {
 	type slot struct{ round, seq int }
 	results := map[slot]games.Game{}
 	for _, g := range existing {
-		if g.Phase == games.GamePhaseQualifying && isResultStatus(g.Status) {
-			results[slot{g.Round, g.Seq}] = g
+		if g.Phase != games.GamePhaseQualifying || !isResultStatus(g.Status) {
+			continue
 		}
+		if round != nil && g.Round != *round {
+			continue
+		}
+		key := slot{g.Round, g.Seq}
+		if _, exists := results[key]; exists {
+			return nil, nil, &conflictError{msg: fmt.Sprintf(
+				"Two recorded results occupy round %d position %d; resolve the duplicate before regenerating",
+				g.Round, g.Seq,
+			)}
+		}
+		results[key] = g
 	}
 	if len(results) == 0 {
 		return generated, nil, nil
 	}
 
+	matched := make(map[slot]bool, len(results))
 	out := make([]games.Game, 0, len(generated))
 	for _, g := range generated {
-		existingResult, ok := results[slot{g.Round, g.Seq}]
+		key := slot{g.Round, g.Seq}
+		existingResult, ok := results[key]
 		if !ok {
 			out = append(out, g)
 			continue
 		}
 		if samePairing(g, existingResult) {
 			preserved = append(preserved, existingResult)
+			matched[key] = true
 			continue
 		}
 		return nil, nil, &conflictError{msg: fmt.Sprintf(
@@ -662,6 +730,45 @@ func preserveRecordedResults(generated, existing []games.Game) (remaining, prese
 			g.Round, g.Seq,
 		)}
 	}
+
+	unmatched := make([]games.Game, 0, len(results))
+	for key, result := range results {
+		if !matched[key] {
+			unmatched = append(unmatched, result)
+		}
+	}
+	sort.SliceStable(unmatched, func(i, j int) bool {
+		if unmatched[i].Round != unmatched[j].Round {
+			return unmatched[i].Round < unmatched[j].Round
+		}
+		if unmatched[i].Seq != unmatched[j].Seq {
+			return unmatched[i].Seq < unmatched[j].Seq
+		}
+		return unmatched[i].GameNo < unmatched[j].GameNo
+	})
+	// A preserved result outside the generated slots must not reintroduce a
+	// pairing the remaining generated rows already schedule. There is no safe
+	// way to keep both without rewriting the round-robin algorithm.
+	for _, result := range unmatched {
+		for _, g := range out {
+			if samePairing(g, result) {
+				return nil, nil, &conflictError{msg: fmt.Sprintf(
+					"A recorded result at round %d position %d pairs the same teams as a generated game; retract that result before regenerating",
+					result.Round, result.Seq,
+				)}
+			}
+		}
+	}
+	preserved = append(preserved, unmatched...)
+	sort.SliceStable(preserved, func(i, j int) bool {
+		if preserved[i].Round != preserved[j].Round {
+			return preserved[i].Round < preserved[j].Round
+		}
+		if preserved[i].Seq != preserved[j].Seq {
+			return preserved[i].Seq < preserved[j].Seq
+		}
+		return preserved[i].GameNo < preserved[j].GameNo
+	})
 	return out, preserved, nil
 }
 
@@ -1454,6 +1561,20 @@ func tiebreakOrderForEvent(event events.Event) (games.TiebreakOrder, error) {
 
 func (a *API) loadEvent(ctx context.Context, eventID uuid.UUID) (events.Event, bool, error) {
 	event, err := a.db.GetEvent(ctx, eventID)
+	if err != nil {
+		var eventErr *events.Error
+		if errors.As(err, &eventErr) && eventErr.Reason == events.REASON_EVENT_DOES_NOT_EXIST {
+			return events.Event{}, false, nil
+		}
+		return events.Event{}, false, err
+	}
+	return event, true, nil
+}
+
+// loadEventConsistent is the official-read variant: it must observe a
+// finalize commit before deciding whether to serve live or frozen data.
+func (a *API) loadEventConsistent(ctx context.Context, eventID uuid.UUID) (events.Event, bool, error) {
+	event, err := a.db.GetEventConsistent(ctx, eventID)
 	if err != nil {
 		var eventErr *events.Error
 		if errors.As(err, &eventErr) && eventErr.Reason == events.REASON_EVENT_DOES_NOT_EXIST {

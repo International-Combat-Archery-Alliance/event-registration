@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
+	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 )
 
 var tracer = otel.Tracer("github.com/International-Combat-Archery-Alliance/event-registration/events")
@@ -124,6 +125,10 @@ type GetEventsResponse struct {
 
 type Repository interface {
 	GetEvent(ctx context.Context, id uuid.UUID) (Event, error)
+	// GetEventConsistent is the strongly consistent event read used by
+	// official standings and bracket reads: after a finalize commit, a lagging
+	// event read must not select the live derivation branch.
+	GetEventConsistent(ctx context.Context, id uuid.UUID) (Event, error)
 	GetEvents(ctx context.Context, limit int32, cursor *string) (GetEventsResponse, error)
 	CreateEvent(ctx context.Context, event Event) error
 	UpdateEvent(ctx context.Context, event Event) error
@@ -134,6 +139,23 @@ type Repository interface {
 	// the finalize precondition so a result committed before the event read
 	// cannot be missing.
 	ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
+	// ListParticipationsForEventConsistent is the strongly consistent roster
+	// read used to freeze every participant in the final record.
+	ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error)
+	// GetTeam supplies the competitive team name for the final record. A
+	// missing or unreadable name refuses finalization rather than freezing a
+	// UUID in place of a name.
+	GetTeam(ctx context.Context, id uuid.UUID) (teams.Team, error)
+
+	// FinalizeEvent commits the FINALIZED transition as one transaction: the
+	// event Version CAS, the expected phase, the completed event body, and the
+	// FinalStandings snapshot. A stale read or a concurrent result/generation/
+	// bracket commit makes the whole transaction fail.
+	FinalizeEvent(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error
+	// GetFinalStandings returns the snapshot frozen at finalization. A false
+	// result means no snapshot exists; callers must not recompute official
+	// standings from mutable data in that case.
+	GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
 
 	// ReplaceBracket commits a bracket generation or regeneration as one
 	// transaction: event version and phase CAS, the PLAYOFFS transition,
@@ -202,7 +224,8 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	// Finalize is a precondition, not just a phase flip: an event may only
 	// be locked once every game is settled. Re-patching an already FINALIZED
 	// event keeps working without the check so body-only updates remain
-	// available.
+	// available; it also never rewrites the frozen snapshot.
+	var finalStandings *games.FinalStandings
 	if nextPhase == EventPhaseFinalized && existingPhase != EventPhaseFinalized {
 		storedGames, err := repo.ListGamesForEventConsistent(ctx, id)
 		if err != nil {
@@ -215,6 +238,52 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 			span.SetStatus(codes.Error, err.Error())
 			return Event{}, err
 		}
+
+		participations, err := repo.ListParticipationsForEventConsistent(ctx, id)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+		names, err := strictFinalNames(ctx, repo, participations)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+
+		var bracket *games.BracketSnapshot
+		if existingPhase == EventPhasePlayoffs {
+			snapshot, ok, err := repo.GetBracketSnapshot(ctx, id)
+			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				return Event{}, err
+			}
+			if !ok {
+				err := NewFinalizePreconditionError("Cannot finalize: the playoff bracket snapshot is missing", nil)
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				return Event{}, err
+			}
+			bracket = &snapshot
+		}
+
+		derived, err := games.BuildFinalStandings(
+			id,
+			storedGames,
+			games.StandingTeams(participations),
+			names,
+			event.Tiebreakers,
+			bracket,
+		)
+		if err != nil {
+			wrapped := NewFinalizePreconditionError(fmt.Sprintf("Cannot finalize: %s", err.Error()), err)
+			span.RecordError(wrapped)
+			span.SetStatus(codes.Error, wrapped.Error())
+			return Event{}, wrapped
+		}
+		finalStandings = &derived
 	}
 
 	updatedEvent := Event{
@@ -249,7 +318,11 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		PlayoffFieldSize:         event.PlayoffFieldSize,
 	}
 
-	err = repo.UpdateEvent(ctx, updatedEvent)
+	if finalStandings != nil {
+		err = repo.FinalizeEvent(ctx, updatedEvent, existingEvent.Version, existingPhase, *finalStandings)
+	} else {
+		err = repo.UpdateEvent(ctx, updatedEvent)
+	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -290,6 +363,28 @@ func validateFinalizePrecondition(storedGames []games.Game) error {
 		), nil)
 	}
 	return nil
+}
+
+// strictFinalNames reads every participant's competitive name. The final
+// record must never freeze a UUID stand-in for a NAME tiebreak input, so a
+// missing or empty name refuses the finalize instead of degrading.
+func strictFinalNames(ctx context.Context, repo Repository, participations []teams.Participation) (map[string]string, error) {
+	names := make(map[string]string, len(participations))
+	for _, participation := range participations {
+		key := participation.TeamID.String()
+		if _, ok := names[key]; ok {
+			continue
+		}
+		team, err := repo.GetTeam(ctx, participation.TeamID)
+		if err != nil {
+			return nil, fmt.Errorf("competitive team name for %s is unavailable: %w", participation.TeamID, err)
+		}
+		if team.Name == "" {
+			return nil, fmt.Errorf("competitive team name for %s is empty", participation.TeamID)
+		}
+		names[key] = team.Name
+	}
+	return names, nil
 }
 
 func sameIntPointer(a, b *int) bool {

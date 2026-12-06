@@ -562,6 +562,52 @@ func cancellationConflict(reasons []types.CancellationReason, index int) bool {
 	}
 }
 
+// cancellationConflictBetween reports whether any action in [first, last) lost
+// its condition or the transaction race.
+func cancellationConflictBetween(reasons []types.CancellationReason, first, last int) bool {
+	for index := first; index < last; index++ {
+		if cancellationConflict(reasons, index) {
+			return true
+		}
+	}
+	return false
+}
+
+type scheduleUpdateCancellation int
+
+const (
+	scheduleUpdateCancellationUnknown scheduleUpdateCancellation = iota
+	scheduleUpdateCancellationEvent
+	scheduleUpdateCancellationSource
+	scheduleUpdateCancellationDestinationOccupied
+	scheduleUpdateCancellationDestinationRaced
+)
+
+// classifyScheduleUpdateCancellation maps the transaction action indices of a
+// schedule edit to the caller's error meaning. A moving edit is event, delete
+// source, put destination; a non-moving edit is event, put source.
+func classifyScheduleUpdateCancellation(reasons []types.CancellationReason, moving bool) scheduleUpdateCancellation {
+	if cancellationConflict(reasons, 0) {
+		return scheduleUpdateCancellationEvent
+	}
+	if moving {
+		if cancellationConflict(reasons, 1) {
+			return scheduleUpdateCancellationSource
+		}
+		if cancellationFailed(reasons, 2) {
+			return scheduleUpdateCancellationDestinationOccupied
+		}
+		if cancellationConflict(reasons, 2) {
+			return scheduleUpdateCancellationDestinationRaced
+		}
+		return scheduleUpdateCancellationUnknown
+	}
+	if cancellationConflict(reasons, 1) {
+		return scheduleUpdateCancellationSource
+	}
+	return scheduleUpdateCancellationUnknown
+}
+
 func (d *DB) writeGameTransaction(ctx context.Context, items []types.TransactWriteItem) error {
 	_, err := d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
 	if err == nil {
@@ -687,11 +733,14 @@ func (d *DB) stageQualifyingGames(ctx context.Context, eventID uuid.UUID, pendin
 		if err := d.writeGameTransaction(ctx, items); err != nil {
 			var canceled *types.TransactionCanceledException
 			if errors.As(err, &canceled) {
-				if cancellationFailed(canceled.CancellationReasons, 0) {
+				if cancellationConflict(canceled.CancellationReasons, 0) {
 					return games.NewVersionConflictError(
 						fmt.Sprintf("Qualifying generation %q was superseded", pending.JobID), err)
 				}
-				return games.NewVersionConflictError("A staged game slot changed concurrently", err)
+				if cancellationConflictBetween(canceled.CancellationReasons, 1, len(items)) {
+					return games.NewVersionConflictError("A staged game slot changed concurrently", err)
+				}
+				return games.NewFailedToWriteError("Qualifying generation stage transaction failed", err)
 			}
 			return err
 		}
@@ -802,11 +851,17 @@ func (d *DB) CreateScheduledGame(ctx context.Context, eventID uuid.UUID, expecte
 		var canceled *types.TransactionCanceledException
 		if errors.As(err, &canceled) {
 			reasons := canceled.CancellationReasons
-			if cancellationFailed(reasons, 0) {
+			if cancellationConflict(reasons, 0) {
 				return d.scheduleWriteConflict(ctx, eventID, game.Phase, err,
 					games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
 			}
-			return games.NewSlotOccupiedError(fmt.Sprintf("Game slot round %d seq %d is already occupied", game.Round, game.Seq), err)
+			if cancellationFailed(reasons, 1) {
+				return games.NewSlotOccupiedError(fmt.Sprintf("Game slot round %d seq %d is already occupied", game.Round, game.Seq), err)
+			}
+			if cancellationConflict(reasons, 1) {
+				return games.NewVersionConflictError("Game slot changed concurrently; refetch and retry", err)
+			}
+			return games.NewFailedToWriteError("Game create transaction failed", err)
 		}
 		return err
 	}
@@ -851,11 +906,14 @@ func (d *DB) DeleteScheduledGame(ctx context.Context, eventID uuid.UUID, expecte
 		var canceled *types.TransactionCanceledException
 		if errors.As(err, &canceled) {
 			reasons := canceled.CancellationReasons
-			if cancellationFailed(reasons, 0) {
+			if cancellationConflict(reasons, 0) {
 				return d.scheduleWriteConflict(ctx, eventID, game.Phase, err,
 					games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
 			}
-			return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently (a result may have landed)", game.GameNo), err)
+			if cancellationConflict(reasons, 1) {
+				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently (a result may have landed)", game.GameNo), err)
+			}
+			return games.NewFailedToWriteError("Game delete transaction failed", err)
 		}
 		return err
 	}
@@ -900,7 +958,6 @@ func (d *DB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, e
 	}
 
 	transactItems := []types.TransactWriteItem{eventItem}
-	putIndex := 1
 	if moving {
 		moveFrom := exprMustBuild(expression.NewBuilder().WithCondition(
 			expression.Name("Version").Equal(expression.Value(stored.Version)).
@@ -918,7 +975,6 @@ func (d *DB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, e
 				ExpressionAttributeValues: moveFrom.Values(),
 			},
 		})
-		putIndex = 2
 	}
 
 	putCondition := exprMustBuild(expression.NewBuilder().
@@ -944,18 +1000,19 @@ func (d *DB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, e
 	if err := d.writeGameTransaction(ctx, transactItems); err != nil {
 		var canceled *types.TransactionCanceledException
 		if errors.As(err, &canceled) {
-			reasons := canceled.CancellationReasons
-			if cancellationFailed(reasons, 0) {
+			switch classifyScheduleUpdateCancellation(canceled.CancellationReasons, moving) {
+			case scheduleUpdateCancellationEvent:
 				return d.scheduleWriteConflict(ctx, eventID, stored.Phase, err,
 					games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
-			}
-			if cancellationFailed(reasons, putIndex) {
-				if moving {
-					return games.NewSlotOccupiedError(fmt.Sprintf("Round %d seq %d is already occupied", updated.Round, updated.Seq), err)
-				}
+			case scheduleUpdateCancellationSource:
 				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently or is no longer SCHEDULED", updated.GameNo), err)
+			case scheduleUpdateCancellationDestinationOccupied:
+				return games.NewSlotOccupiedError(fmt.Sprintf("Round %d seq %d is already occupied", updated.Round, updated.Seq), err)
+			case scheduleUpdateCancellationDestinationRaced:
+				return games.NewVersionConflictError("Game slot changed concurrently; refetch and retry", err)
+			default:
+				return games.NewFailedToWriteError("Game schedule transaction failed", err)
 			}
-			return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently", updated.GameNo), err)
 		}
 		return err
 	}
@@ -1052,11 +1109,14 @@ func (d *DB) updatePlayoffScheduleMetadata(ctx context.Context, eventID uuid.UUI
 		var canceled *types.TransactionCanceledException
 		if errors.As(err, &canceled) {
 			reasons := canceled.CancellationReasons
-			if cancellationFailed(reasons, 0) {
+			if cancellationConflict(reasons, 0) {
 				return d.scheduleWriteConflict(ctx, eventID, stored.Phase, err,
 					games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
 			}
-			return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently or is no longer SCHEDULED", updated.GameNo), err)
+			if cancellationConflict(reasons, 1) {
+				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently or is no longer SCHEDULED", updated.GameNo), err)
+			}
+			return games.NewFailedToWriteError("Playoff schedule metadata transaction failed", err)
 		}
 		return err
 	}
@@ -1166,7 +1226,7 @@ func (d *DB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, g
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
-			if cancellationFailed(reasons, 0) {
+			if cancellationConflict(reasons, 0) {
 				return d.resultWriteConflict(ctx, eventID, err)
 			}
 			if cancellationConflict(reasons, 1) {
@@ -1245,11 +1305,11 @@ func (d *DB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game game
 			reasons := transactionFailedErr.CancellationReasons
 			// Index 0 is the event precondition (phase or version); index 1
 			// is the game version condition.
-			if cancellationFailed(reasons, 0) {
+			if cancellationConflict(reasons, 0) {
 				return d.qualifyingConflict(ctx, eventID, err,
 					d.resultWriteConflict(ctx, eventID, err))
 			}
-			if cancellationFailed(reasons, 1) {
+			if cancellationConflict(reasons, 1) {
 				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently", game.GameNo), err)
 			}
 			return games.NewFailedToWriteError("Game checked-update transaction failed", err)
@@ -1311,14 +1371,14 @@ func (d *DB) UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, exp
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
-			if cancellationFailed(reasons, 0) {
+			if cancellationConflict(reasons, 0) {
 				if phase, ok := d.eventPhase(ctx, eventID); ok && phase == events.EventPhaseFinalized {
 					return games.NewEventFinalizedError(fmt.Sprintf("Event %q is FINALIZED", eventID), err)
 				}
 				return d.scheduleWriteConflict(ctx, eventID, game.Phase, err,
 					games.NewVersionConflictError(fmt.Sprintf("Event %q phase changed concurrently", eventID), err))
 			}
-			if cancellationFailed(reasons, 1) {
+			if cancellationConflict(reasons, 1) {
 				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently", game.GameNo), err)
 			}
 			return games.NewFailedToWriteError("Game format transaction failed", err)

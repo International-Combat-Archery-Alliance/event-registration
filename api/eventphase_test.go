@@ -74,6 +74,36 @@ func TestPostEventsRespectsExplicitPhase(t *testing.T) {
 	}
 }
 
+func TestPostEventsAllowsExplicitFinalizedBackfill(t *testing.T) {
+	now := time.Now()
+	finalized := EventStatusFINALIZED
+	reqBody := PostEventsV1JSONRequestBody{
+		Name:                  "Backfilled Event",
+		StartTime:             now,
+		EndTime:               now.Add(time.Hour),
+		RegistrationCloseTime: now,
+		RegistrationOptions:   []EventRegistrationOption{{RegistrationType: ByIndividual, Price: Money{Amount: 5000, Currency: "USD"}}},
+		Status:                &finalized,
+	}
+	mock := &mockDB{
+		CreateEventFunc: func(ctx context.Context, event events.Event) error {
+			assert.Equal(t, events.EventPhaseFinalized, event.Phase)
+			return nil
+		},
+	}
+	api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+
+	resp, err := api.PostEventsV1(ctxWithLogger(context.Background(), noopLogger), PostEventsV1RequestObject{Body: &reqBody})
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case PostEventsV1200JSONResponse:
+		require.NotNil(t, r.Status)
+		assert.Equal(t, EventStatusFINALIZED, *r.Status)
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
+}
+
 func TestPatchEventsPhaseTransitions(t *testing.T) {
 	newEventBody := func(status *EventStatus) Event {
 		now := time.Now()
@@ -308,9 +338,11 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 					{EventID: eventID, GameNo: 4, Status: games.GameStatusCancelled},
 				}, nil
 			},
-			UpdateEventFunc: func(ctx context.Context, event events.Event) error {
+			FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
 				updated = true
 				assert.Equal(t, events.EventPhaseFinalized, event.Phase)
+				assert.Equal(t, 1, expectedVersion)
+				assert.Equal(t, events.EventPhaseQualifying, expectedPhase)
 				return nil
 			},
 		}
@@ -371,7 +403,7 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 				ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 					return tc.games, nil
 				},
-				UpdateEventFunc: func(ctx context.Context, event events.Event) error {
+				FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
 					updated = true
 					return nil
 				},

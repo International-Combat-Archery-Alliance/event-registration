@@ -1130,7 +1130,7 @@ paths:
     get:
       operationId: GetEventsV1EventIdStandings
       summary: Get derived standings
-      description: Public standings derived at read time from COMPLETED/FORFEIT qualifying games. DNS teams trail unranked.
+      description: Public standings. Before finalization they are derived at read time from COMPLETED/FORFEIT qualifying games. After FINALIZED they are served verbatim from the frozen final record. DNS teams trail unranked. Placed teams are ordered by official placement, then unplaced teams by name.
       security: []
       parameters:
         - name: eventId
@@ -2370,7 +2370,7 @@ components:
           example: 1
         teamName:
           type: string
-          description: Name frozen in the bracket seed snapshot; absent only when no snapshot exists.
+          description: Name frozen in the event's official snapshot; absent only when no snapshot exists.
           example: Boston Renegades
         qualifyingRank:
           type: integer
@@ -2396,6 +2396,7 @@ components:
           example: 00000000-0000-0000-0000-000000000000
         placement:
           type: array
+          description: Bracket-adjusted final placement. Before finalization it is derived from the resolved bracket and seed snapshot; after FINALIZED it is served from the frozen final record.
           items:
             $ref: '#/components/schemas/PlayoffPlacement'
     Standing:
@@ -2444,6 +2445,11 @@ components:
         qualifyingRank:
           type: integer
           description: 1-based qualifying order; zero when DNS.
+          example: 1
+        placement:
+          type: integer
+          minimum: 1
+          description: Official final placement from the frozen final record. Present only for placed teams after the event is FINALIZED; absent for DNS/unplaced entries and before finalization.
           example: 1
         dns:
           type: boolean

@@ -141,6 +141,7 @@ type mockDB struct {
 	GetEventsFunc                            func(ctx context.Context, limit int32, cursor *string) (events.GetEventsResponse, error)
 	CreateEventFunc                          func(ctx context.Context, event events.Event) error
 	GetEventFunc                             func(ctx context.Context, id uuid.UUID) (events.Event, error)
+	GetEventConsistentFunc                   func(ctx context.Context, id uuid.UUID) (events.Event, error)
 	UpdateEventFunc                          func(ctx context.Context, event events.Event) error
 	CreateRegistrationFunc                   func(ctx context.Context, registration registration.Registration, event events.Event) error
 	GetAllRegistrationsForEventFunc          func(ctx context.Context, eventID uuid.UUID, limit int32, cursor *string) (registration.GetAllRegistrationsResponse, error)
@@ -172,6 +173,8 @@ type mockDB struct {
 	UpdateGameScheduleCheckedFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error
 	ReplaceBracketFunc                       func(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase events.EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
 	GetBracketSnapshotFunc                   func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
+	FinalizeEventFunc                        func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error
+	GetFinalStandingsFunc                    func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
 }
 
 func (m *mockDB) DeleteExpiredRegistration(ctx context.Context, registration registration.Registration, intent registration.RegistrationIntent, event events.Event) error {
@@ -195,6 +198,13 @@ func (m *mockDB) GetEvent(ctx context.Context, id uuid.UUID) (events.Event, erro
 		return m.GetEventFunc(ctx, id)
 	}
 	return events.Event{ID: id, Version: 1, Phase: events.EventPhaseQualifying, TimeZone: time.UTC}, nil
+}
+
+func (m *mockDB) GetEventConsistent(ctx context.Context, id uuid.UUID) (events.Event, error) {
+	if m.GetEventConsistentFunc != nil {
+		return m.GetEventConsistentFunc(ctx, id)
+	}
+	return m.GetEvent(ctx, id)
 }
 
 func (m *mockDB) UpdateEvent(ctx context.Context, event events.Event) error {
@@ -235,7 +245,10 @@ func (m *mockDB) CreateTeam(ctx context.Context, team teams.Team) error {
 }
 
 func (m *mockDB) GetTeam(ctx context.Context, id uuid.UUID) (teams.Team, error) {
-	return m.GetTeamFunc(ctx, id)
+	if m.GetTeamFunc != nil {
+		return m.GetTeamFunc(ctx, id)
+	}
+	return teams.Team{}, teams.NewTeamDoesNotExistError("team not found", nil)
 }
 
 func (m *mockDB) UpdateTeam(ctx context.Context, team teams.Team, previousName string, expectedVersion int) (teams.Team, error) {
@@ -261,7 +274,10 @@ func (m *mockDB) ListParticipationsForEventConsistent(ctx context.Context, event
 	if m.ListParticipationsForEventConsistentFunc != nil {
 		return m.ListParticipationsForEventConsistentFunc(ctx, eventID)
 	}
-	return m.ListParticipationsForEventFunc(ctx, eventID)
+	if m.ListParticipationsForEventFunc != nil {
+		return m.ListParticipationsForEventFunc(ctx, eventID)
+	}
+	return nil, nil
 }
 
 func (m *mockDB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error {
@@ -365,4 +381,18 @@ func (m *mockDB) GetBracketSnapshot(ctx context.Context, eventID uuid.UUID) (gam
 		return m.GetBracketSnapshotFunc(ctx, eventID)
 	}
 	return games.BracketSnapshot{}, false, nil
+}
+
+func (m *mockDB) FinalizeEvent(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
+	if m.FinalizeEventFunc != nil {
+		return m.FinalizeEventFunc(ctx, event, expectedVersion, expectedPhase, standings)
+	}
+	return nil
+}
+
+func (m *mockDB) GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error) {
+	if m.GetFinalStandingsFunc != nil {
+		return m.GetFinalStandingsFunc(ctx, eventID)
+	}
+	return games.FinalStandings{}, false, nil
 }

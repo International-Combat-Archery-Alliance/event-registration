@@ -212,7 +212,7 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	event, found, err := a.loadEvent(ctx, request.EventId)
+	event, found, err := a.loadEventConsistent(ctx, request.EventId)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -256,7 +256,8 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 	})
 
 	champion := event.ChampionTeamID
-	if champion == nil {
+	finalized := event.Phase.NormalizeDefault() == events.EventPhaseFinalized
+	if champion == nil && !finalized {
 		if winner, ok := games.Champion(playoff); ok {
 			champion = &winner
 		}
@@ -265,7 +266,34 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 	names := a.teamNames(ctx, teamIDsInGames(playoff))
 
 	placement := make([]PlayoffPlacement, 0)
-	if len(playoff) > 0 && games.BracketResolved(playoff) {
+	if finalized {
+		// Official placement comes only from the frozen final record once the
+		// event is FINALIZED; bracket rows and the seed snapshot are no longer
+		// authoritative for placement.
+		if len(playoff) > 0 {
+			final, ok, err := a.db.GetFinalStandings(ctx, request.EventId)
+			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				logger.Error("Failed to fetch final standings for bracket", "error", err)
+
+				return GetEventsV1EventIdBracket500JSONResponse{
+					Code:    InternalError,
+					Message: "Failed to get bracket",
+				}, nil
+			}
+			if !ok {
+				span.SetStatus(codes.Error, "finalized event has no final standings snapshot")
+				logger.Error("Finalized event has no final standings snapshot", "event-id", request.EventId.String())
+
+				return GetEventsV1EventIdBracket500JSONResponse{
+					Code:    InternalError,
+					Message: "Failed to get bracket",
+				}, nil
+			}
+			placement = finalStandingsPlacements(final)
+		}
+	} else if len(playoff) > 0 && games.BracketResolved(playoff) {
 		snapshot, ok, err := a.db.GetBracketSnapshot(ctx, request.EventId)
 		if err != nil {
 			span.RecordError(err)
@@ -490,6 +518,29 @@ func snapshotRanked(snapshot games.BracketSnapshot) []games.RankedTeam {
 		})
 	}
 	return ranked
+}
+
+// finalStandingsPlacements turns the frozen official record into bracket
+// placement rows. DNS/unplaced entries carry no placement and are omitted.
+func finalStandingsPlacements(final games.FinalStandings) []PlayoffPlacement {
+	out := make([]PlayoffPlacement, 0, len(final.Entries))
+	for _, entry := range final.Entries {
+		if entry.Placement == nil {
+			continue
+		}
+		placement := PlayoffPlacement{
+			TeamId:    entry.TeamID,
+			Placement: *entry.Placement,
+		}
+		if entry.TeamName != "" {
+			name := entry.TeamName
+			placement.TeamName = &name
+		}
+		rank := entry.QualifyingRank
+		placement.QualifyingRank = &rank
+		out = append(out, placement)
+	}
+	return out
 }
 
 func playoffPlacements(places []games.TeamPlacement, snapshot games.BracketSnapshot) []PlayoffPlacement {

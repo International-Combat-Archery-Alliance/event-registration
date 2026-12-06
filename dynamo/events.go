@@ -282,6 +282,10 @@ func (d *DB) GetEvent(ctx context.Context, id uuid.UUID) (events.Event, error) {
 	return d.getEvent(ctx, id, false)
 }
 
+func (d *DB) GetEventConsistent(ctx context.Context, id uuid.UUID) (events.Event, error) {
+	return d.getEvent(ctx, id, true)
+}
+
 func (d *DB) getEvent(ctx context.Context, id uuid.UUID, consistent bool) (events.Event, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -327,21 +331,52 @@ func (d *DB) CreateEvent(ctx context.Context, event events.Event) error {
 	expr := exprMustBuild(expression.NewBuilder().
 		WithCondition(newEntityVersionConditional(dynamoItem.Version)))
 
-	_, err = d.dynamoClient.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName:                 aws.String(d.tableName),
-		Item:                      item,
-		ConditionExpression:       expr.Condition(),
-		ExpressionAttributeNames:  expr.Names(),
-		ExpressionAttributeValues: expr.Values(),
+	items := []types.TransactWriteItem{
+		{
+			Put: &types.Put{
+				TableName:                 aws.String(d.tableName),
+				Item:                      item,
+				ConditionExpression:       expr.Condition(),
+				ExpressionAttributeNames:  expr.Names(),
+				ExpressionAttributeValues: expr.Values(),
+			},
+		},
+	}
+
+	// A direct FINALIZED create is the backfill path. There is no history to
+	// derive, so it writes an explicit empty snapshot in the same
+	// transaction: official reads then have a frozen record and never fall
+	// back to mutable recomputation.
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
+		snapshotItem, err := attributevalue.MarshalMap(newFinalStandingsDynamo(games.FinalStandings{EventID: event.ID}))
+		if err != nil {
+			return events.NewFailedToTranslateToDBModelError("Failed to convert final standings to DynamoDB", err)
+		}
+		snapshotCondition := exprMustBuild(expression.NewBuilder().WithCondition(
+			expression.Name("PK").AttributeNotExists(),
+		))
+		items = append(items, types.TransactWriteItem{
+			Put: &types.Put{
+				TableName:                 aws.String(d.tableName),
+				Item:                      snapshotItem,
+				ConditionExpression:       snapshotCondition.Condition(),
+				ExpressionAttributeNames:  snapshotCondition.Names(),
+				ExpressionAttributeValues: snapshotCondition.Values(),
+			},
+		})
+	}
+
+	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: items,
 	})
 	if err != nil {
-		var condCheckFailedErr *types.ConditionalCheckFailedException
+		var condCheckFailedErr *types.TransactionCanceledException
 		if errors.As(err, &condCheckFailedErr) {
 			return events.NewEventAlreadyExistsError(fmt.Sprintf("Event with ID %q already exists", event.ID), err)
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			return events.NewTimeoutError("CreateEvent timed out")
 		} else {
-			return events.NewFailedToWriteError("Failed PutItem call", err)
+			return events.NewFailedToWriteError("Failed TransactWriteItems call", err)
 		}
 	}
 

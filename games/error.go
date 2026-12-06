@@ -22,6 +22,7 @@ const (
 	REASON_QUALIFYING_LOCKED               ErrorReason = "QUALIFYING_LOCKED"
 	REASON_PLAYOFF_FIELD_UNAVAILABLE       ErrorReason = "PLAYOFF_FIELD_UNAVAILABLE"
 	REASON_RESULT_LOCKED                   ErrorReason = "RESULT_LOCKED"
+	REASON_FINAL_STANDINGS                 ErrorReason = "FINAL_STANDINGS"
 	REASON_VERSION_CONFLICT                ErrorReason = "VERSION_CONFLICT"
 	REASON_TIMEOUT                         ErrorReason = "TIMEOUT"
 )
@@ -135,6 +136,12 @@ func NewPlayoffFieldUnavailableError(message string, cause error) *Error {
 // game blocks the requested result change.
 func NewResultLockedError(message string, cause error) *Error {
 	return newGameError(REASON_RESULT_LOCKED, message, cause)
+}
+
+// NewFinalStandingsError reports that the official final record cannot be
+// derived from the supplied competitive inputs.
+func NewFinalStandingsError(message string, cause error) *Error {
+	return newGameError(REASON_FINAL_STANDINGS, message, cause)
 }
 
 func NewVersionConflictError(message string, cause error) *Error {
