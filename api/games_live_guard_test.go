@@ -14,11 +14,11 @@ import (
 )
 
 // TestReplaceRefusesLiveQualifyingGames pins the regeneration preflight: a
-// replace must refuse before BeginScheduleWrite and before DeleteGames when a
-// game in its scope is still live, so an unplayed schedule is never swept out
-// from under an in-progress game.
+// replace must refuse before BeginQualifyingWrite when a game in its scope is
+// still live, so the active revision is never superseded under an in-progress
+// game.
 func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
-	newMock := func(eventID uuid.UUID, ids []uuid.UUID, existing []games.Game, granted, deleted, created *bool) *mockDB {
+	newMock := func(eventID uuid.UUID, ids []uuid.UUID, existing []games.Game, began, staged, committed *bool) *mockDB {
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
@@ -29,16 +29,16 @@ func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 				return existing, nil
 			},
-			BeginScheduleWriteFunc: func(ctx context.Context, id uuid.UUID, expectedVersion int) (int, error) {
-				*granted = true
-				return expectedVersion + 1, nil
-			},
-			DeleteGamesFunc: func(ctx context.Context, id uuid.UUID, epochVersion int, gameNos []int) error {
-				*deleted = true
+			BeginQualifyingWriteFunc: func(ctx context.Context, id uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error {
+				*began = true
 				return nil
 			},
-			CreateGamesFunc: func(ctx context.Context, id uuid.UUID, epochVersion int, gameList []games.Game) error {
-				*created = true
+			StageQualifyingGamesFunc: func(ctx context.Context, id uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+				*staged = true
+				return nil
+			},
+			CommitQualifyingWriteFunc: func(ctx context.Context, id uuid.UUID, pending games.PendingQualifyingWrite) error {
+				*committed = true
 				return nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -59,8 +59,8 @@ func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
 			live,
 		}
 
-		var granted, deleted, created bool
-		mock := newMock(eventID, teamsInField, existing, &granted, &deleted, &created)
+		var began, staged, committed bool
+		mock := newMock(eventID, teamsInField, existing, &began, &staged, &committed)
 		format, replace := ROUNDROBIN, true
 		resp, err := gamesTestAPI(mock).PostEventsV1EventIdGamesGenerate(gamesCtx(),
 			PostEventsV1EventIdGamesGenerateRequestObject{EventId: eventID, Body: &GenerateRequest{Format: format, Replace: &replace}})
@@ -72,9 +72,9 @@ func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
-		assert.False(t, granted, "the refusal must run before the epoch grant")
-		assert.False(t, deleted, "the refusal must run before any delete")
-		assert.False(t, created)
+		assert.False(t, began, "the refusal must run before the begin")
+		assert.False(t, staged, "the refusal must run before any staging")
+		assert.False(t, committed, "the refusal must run before commit")
 	})
 
 	t.Run("swiss refuses a live game in the replaced round", func(t *testing.T) {
@@ -85,8 +85,8 @@ func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
 		roundTwo[0].Status = games.GameStatusInProgress
 		existing := append(append([]games.Game{}, roundOne...), roundTwo...)
 
-		var granted, deleted, created bool
-		mock := newMock(eventID, teamsInField, existing, &granted, &deleted, &created)
+		var began, staged, committed bool
+		mock := newMock(eventID, teamsInField, existing, &began, &staged, &committed)
 		format, replace, round := SWISS, true, 2
 		resp, err := gamesTestAPI(mock).PostEventsV1EventIdGamesGenerate(gamesCtx(),
 			PostEventsV1EventIdGamesGenerateRequestObject{EventId: eventID, Body: &GenerateRequest{Format: format, Replace: &replace, Round: &round}})
@@ -98,9 +98,9 @@ func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
-		assert.False(t, granted, "the refusal must run before the epoch grant")
-		assert.False(t, deleted, "the refusal must run before any delete")
-		assert.False(t, created)
+		assert.False(t, began, "the refusal must run before the begin")
+		assert.False(t, staged, "the refusal must run before any staging")
+		assert.False(t, committed, "the refusal must run before commit")
 	})
 
 	t.Run("swiss ignores a live game outside the replaced round", func(t *testing.T) {
@@ -111,8 +111,8 @@ func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
 		roundTwo := scheduledRound(eventID, 2, 4, teamsInField)
 		existing := append(append([]games.Game{}, roundOne...), roundTwo...)
 
-		var granted, deleted, created bool
-		mock := newMock(eventID, teamsInField, existing, &granted, &deleted, &created)
+		var began, staged, committed bool
+		mock := newMock(eventID, teamsInField, existing, &began, &staged, &committed)
 		format, replace, round := SWISS, true, 2
 		resp, err := gamesTestAPI(mock).PostEventsV1EventIdGamesGenerate(gamesCtx(),
 			PostEventsV1EventIdGamesGenerateRequestObject{EventId: eventID, Body: &GenerateRequest{Format: format, Replace: &replace, Round: &round}})
@@ -122,8 +122,8 @@ func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
 		default:
 			t.Fatalf("a live game in another round must not block the scoped replace: %T", resp)
 		}
-		assert.True(t, granted)
-		assert.True(t, deleted)
-		assert.True(t, created)
+		assert.True(t, began)
+		assert.True(t, staged)
+		assert.True(t, committed)
 	})
 }

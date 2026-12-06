@@ -24,33 +24,41 @@ var locationCache sync.Map
 var _ events.Repository = &DB{}
 
 type eventDynamo struct {
-	PK                    string
-	SK                    string
-	GSI1PK                string
-	GSI1SK                string
-	ID                    string
-	Version               int
-	Name                  string
-	EventLocation         events.Location
-	TimeZone              *string
-	StartTime             time.Time
-	EndTime               time.Time
-	RegistrationCloseTime time.Time
-	RegistrationOptions   []eventRegistrationOptionDynamo
-	AllowedTeamSizeRange  events.Range
-	NumTeams              int
-	NumRosteredPlayers    int
-	NumTotalPlayers       int
-	RulesDocLink          *string
-	ImageName             *string
-	Media                 []eventMediaItemDynamo `dynamodbav:"Media,omitempty"`
-	MailingListGroupID    *string
-	Phase                 string `dynamodbav:",omitempty"`
-	ScheduleGeneration    int
-	LastGameNo            int
-	Tiebreakers           []string
-	ChampionTeamID        *string
-	PlayoffFieldSize      *int `dynamodbav:",omitempty"`
+	PK                       string
+	SK                       string
+	GSI1PK                   string
+	GSI1SK                   string
+	ID                       string
+	Version                  int
+	Name                     string
+	EventLocation            events.Location
+	TimeZone                 *string
+	StartTime                time.Time
+	EndTime                  time.Time
+	RegistrationCloseTime    time.Time
+	RegistrationOptions      []eventRegistrationOptionDynamo
+	AllowedTeamSizeRange     events.Range
+	NumTeams                 int
+	NumRosteredPlayers       int
+	NumTotalPlayers          int
+	RulesDocLink             *string
+	ImageName                *string
+	Media                    []eventMediaItemDynamo `dynamodbav:"Media,omitempty"`
+	MailingListGroupID       *string
+	Phase                    string `dynamodbav:",omitempty"`
+	ActiveQualifyingRevision int
+	PendingQualifyingWrite   *pendingQualifyingWriteDynamo `dynamodbav:",omitempty"`
+	LastGameNo               int
+	Tiebreakers              []string
+	ChampionTeamID           *string
+	PlayoffFieldSize         *int `dynamodbav:",omitempty"`
+}
+
+type pendingQualifyingWriteDynamo struct {
+	JobID         string
+	BaseRevision  int
+	NewRevision   int
+	NewLastGameNo int
 }
 
 type eventMediaItemDynamo struct {
@@ -108,21 +116,42 @@ func newEventDynamo(event events.Event) eventDynamo {
 		RegistrationOptions: slices.Map(event.RegistrationOptions, func(o events.EventRegistrationOption) eventRegistrationOptionDynamo {
 			return eventRegOptionToDynamo(o)
 		}),
-		AllowedTeamSizeRange: event.AllowedTeamSizeRange,
-		NumTeams:             event.NumTeams,
-		NumRosteredPlayers:   event.NumRosteredPlayers,
-		NumTotalPlayers:      event.NumTotalPlayers,
-		RulesDocLink:         event.RulesDocLink,
-		ImageName:            event.ImageName,
-		Media:                media,
-		MailingListGroupID:   event.MailingListGroupID,
-		Phase:                string(event.Phase.NormalizeDefault()),
-		ScheduleGeneration:   event.ScheduleGeneration,
-		LastGameNo:           event.LastGameNo,
-		Tiebreakers:          tiebreakersToDynamo(event.Tiebreakers),
-		ChampionTeamID:       uuidPtrToStringPtr(event.ChampionTeamID),
-		PlayoffFieldSize:     event.PlayoffFieldSize,
+		AllowedTeamSizeRange:     event.AllowedTeamSizeRange,
+		NumTeams:                 event.NumTeams,
+		NumRosteredPlayers:       event.NumRosteredPlayers,
+		NumTotalPlayers:          event.NumTotalPlayers,
+		RulesDocLink:             event.RulesDocLink,
+		ImageName:                event.ImageName,
+		Media:                    media,
+		MailingListGroupID:       event.MailingListGroupID,
+		Phase:                    string(event.Phase.NormalizeDefault()),
+		ActiveQualifyingRevision: event.ActiveQualifyingRevision,
+		// Pending is dedicated write state installed only by
+		// BeginQualifyingWrite's update. A full event-row Put always
+		// represents an accepted active mutation, so it must never carry a
+		// pending record forward: omitting it removes the attribute.
+		PendingQualifyingWrite: nil,
+		LastGameNo:             event.LastGameNo,
+		Tiebreakers:            tiebreakersToDynamo(event.Tiebreakers),
+		ChampionTeamID:         uuidPtrToStringPtr(event.ChampionTeamID),
+		PlayoffFieldSize:       event.PlayoffFieldSize,
 	}
+}
+
+func pendingQualifyingWriteFromDynamo(item *pendingQualifyingWriteDynamo) (*games.PendingQualifyingWrite, error) {
+	if item == nil {
+		return nil, nil
+	}
+	jobID, err := uuid.Parse(item.JobID)
+	if err != nil {
+		return nil, err
+	}
+	return &games.PendingQualifyingWrite{
+		JobID:         jobID,
+		BaseRevision:  item.BaseRevision,
+		NewRevision:   item.NewRevision,
+		NewLastGameNo: item.NewLastGameNo,
+	}, nil
 }
 
 func tiebreakersToDynamo(order games.TiebreakOrder) []string {
@@ -173,6 +202,11 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		championTeamID = &id
 	}
 
+	pending, err := pendingQualifyingWriteFromDynamo(event.PendingQualifyingWrite)
+	if err != nil {
+		panic(fmt.Sprintf("failed to unmarshal pending qualifying write from DB: %s", err))
+	}
+
 	return events.Event{
 		ID:            uuid.MustParse(event.ID),
 		Version:       event.Version,
@@ -195,12 +229,13 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		Media:                slices.Map(event.Media, eventMediaItemFromDynamo),
 		MailingListGroupID:   event.MailingListGroupID,
 		// Pre-phase rows have no Phase attribute; interpret them as SETUP.
-		Phase:              events.EventPhase(event.Phase).NormalizeDefault(),
-		ScheduleGeneration: event.ScheduleGeneration,
-		LastGameNo:         event.LastGameNo,
-		Tiebreakers:        tiebreakersFromDynamo(event.Tiebreakers),
-		ChampionTeamID:     championTeamID,
-		PlayoffFieldSize:   event.PlayoffFieldSize,
+		Phase:                    events.EventPhase(event.Phase).NormalizeDefault(),
+		ActiveQualifyingRevision: event.ActiveQualifyingRevision,
+		PendingQualifyingWrite:   pending,
+		LastGameNo:               event.LastGameNo,
+		Tiebreakers:              tiebreakersFromDynamo(event.Tiebreakers),
+		ChampionTeamID:           championTeamID,
+		PlayoffFieldSize:         event.PlayoffFieldSize,
 	}
 }
 
@@ -244,11 +279,16 @@ func dynamoEventRegOptionToEventRegOption(opt eventRegistrationOptionDynamo) eve
 }
 
 func (d *DB) GetEvent(ctx context.Context, id uuid.UUID) (events.Event, error) {
+	return d.getEvent(ctx, id, false)
+}
+
+func (d *DB) getEvent(ctx context.Context, id uuid.UUID, consistent bool) (events.Event, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
 	resp, err := d.dynamoClient.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(d.tableName),
+		TableName:      aws.String(d.tableName),
+		ConsistentRead: aws.Bool(consistent),
 		Key: map[string]types.AttributeValue{
 			"PK": &types.AttributeValueMemberS{Value: eventPK(id)},
 			"SK": &types.AttributeValueMemberS{Value: eventSK(id)},

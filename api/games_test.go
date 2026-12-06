@@ -270,10 +270,12 @@ func TestGenerateGuards(t *testing.T) {
 }
 
 func TestGenerateRoundRobinHandler(t *testing.T) {
-	t.Run("success creates full schedule with minted numbers", func(t *testing.T) {
+	t.Run("success stages and commits a complete revision", func(t *testing.T) {
 		eventID := uuid.New()
 		teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
-		var created []games.Game
+		var staged []games.Game
+		var began, committed bool
+		var pending games.PendingQualifyingWrite
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
@@ -284,8 +286,22 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return nil, nil
 			},
-			CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-				created = gameList
+			BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, p games.PendingQualifyingWrite) error {
+				began = true
+				pending = p
+				assert.Equal(t, 1, expectedVersion)
+				assert.Equal(t, 0, p.BaseRevision)
+				assert.Equal(t, 2, p.NewRevision)
+				return nil
+			},
+			StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, p games.PendingQualifyingWrite, gameList []games.Game) error {
+				assert.Equal(t, pending, p)
+				staged = gameList
+				return nil
+			},
+			CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, p games.PendingQualifyingWrite) error {
+				assert.Equal(t, pending, p)
+				committed = true
 				return nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -299,25 +315,27 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		switch r := resp.(type) {
 		case PostEventsV1EventIdGamesGenerate200JSONResponse:
 			assert.Len(t, r.Games, 15)
-			assert.Len(t, created, 15)
-			for i, g := range created {
-				assert.Equal(t, i+1, g.GameNo)
-				require.NotNil(t, g.MatchFormat, "generated rows carry the requested match format")
-				assert.Equal(t, targetScore, *g.MatchFormat.TargetScore)
-				assert.Equal(t, timeLimitSeconds, *g.MatchFormat.TimeLimitSeconds)
-			}
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
+		assert.True(t, began)
+		assert.True(t, committed)
+		require.Len(t, staged, 15)
+		for i, g := range staged {
+			assert.Equal(t, i+1, g.GameNo)
+			require.NotNil(t, g.MatchFormat, "generated rows carry the requested match format")
+			assert.Equal(t, targetScore, *g.MatchFormat.TargetScore)
+			assert.Equal(t, timeLimitSeconds, *g.MatchFormat.TimeLimitSeconds)
+		}
+		assert.Equal(t, 15, pending.NewLastGameNo)
 	})
 
-	t.Run("replace grants after validation, then reserves, deletes, and writes", func(t *testing.T) {
+	t.Run("begin, stage, and commit run only after validation", func(t *testing.T) {
 		eventID := uuid.New()
 		teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
 		a, b := uuid.New(), uuid.New()
 		var calls []string
-		var deleted []int
-		var reserved int
+		var pending games.PendingQualifyingWrite
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
@@ -330,22 +348,17 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return []games.Game{scheduledGame(eventID, 7, 1, 1, a, b)}, nil
 			},
-			BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
-				calls = append(calls, "grant")
-				return expectedVersion + 1, nil
-			},
-			DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-				calls = append(calls, "delete")
-				deleted = gameNos
+			BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, p games.PendingQualifyingWrite) error {
+				calls = append(calls, "begin")
+				pending = p
 				return nil
 			},
-			ReserveGameNumbersFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error) {
-				calls = append(calls, "reserve")
-				reserved = lastGameNo
-				return expectedVersion + 1, nil
+			StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, p games.PendingQualifyingWrite, gameList []games.Game) error {
+				calls = append(calls, "stage")
+				return nil
 			},
-			CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-				calls = append(calls, "create")
+			CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, p games.PendingQualifyingWrite) error {
+				calls = append(calls, "commit")
 				return nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -359,15 +372,14 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
-		assert.Equal(t, []string{"grant", "reserve", "delete", "create"}, calls)
-		assert.Equal(t, []int{7}, deleted)
-		assert.Equal(t, 22, reserved, "the high-water mark reserves every minted number (7 + 15)")
+		assert.Equal(t, []string{"begin", "stage", "commit"}, calls)
+		assert.Equal(t, 22, pending.NewLastGameNo, "the high-water mark covers every minted number (7 + 15)")
 	})
 
-	t.Run("generation failure deletes nothing", func(t *testing.T) {
+	t.Run("generation failure takes no write step", func(t *testing.T) {
 		eventID := uuid.New()
 		a, b := uuid.New(), uuid.New()
-		var deleted, granted bool
+		var began, staged, committed bool
 		format, replace := ROUNDROBIN, true
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
@@ -380,12 +392,16 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return []games.Game{scheduledGame(eventID, 1, 1, 1, a, b)}, nil
 			},
-			BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
-				granted = true
-				return expectedVersion + 1, nil
+			BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, p games.PendingQualifyingWrite) error {
+				began = true
+				return nil
 			},
-			DeleteScheduledGameFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {
-				deleted = true
+			StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, p games.PendingQualifyingWrite, gameList []games.Game) error {
+				staged = true
+				return nil
+			},
+			CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, p games.PendingQualifyingWrite) error {
+				committed = true
 				return nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -399,15 +415,16 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
-		assert.False(t, granted, "a failed build must not take the epoch grant")
-		assert.False(t, deleted, "a generation failure must not delete the old schedule")
+		assert.False(t, began, "a failed build must not begin a pending generation")
+		assert.False(t, staged, "a failed build must not stage the old schedule away")
+		assert.False(t, committed)
 	})
 
-	t.Run("mid-flight result aborts the replace instead of destroying it", func(t *testing.T) {
+	t.Run("mid-flight result aborts the replace instead of committing", func(t *testing.T) {
 		eventID := uuid.New()
 		teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
 		a, b := uuid.New(), uuid.New()
-		var created bool
+		var committed bool
 		format, replace := ROUNDROBIN, true
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
@@ -419,12 +436,12 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return []games.Game{scheduledGame(eventID, 1, 1, 1, a, b)}, nil
 			},
-			DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-				// A result lands between the read and the conditional delete.
-				return games.NewVersionConflictError("no longer SCHEDULED", nil)
+			StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+				// A result lands between chunks: the job is superseded.
+				return games.NewVersionConflictError("no longer active", nil)
 			},
-			CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-				created = true
+			CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error {
+				committed = true
 				return nil
 			},
 		}
@@ -437,7 +454,7 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
-		assert.False(t, created, "the new schedule must not be written after a refused delete")
+		assert.False(t, committed, "a failed stage must not commit the new revision")
 	})
 
 	t.Run("replace refuses a result that conflicts with the regenerated pairing", func(t *testing.T) {
@@ -448,6 +465,7 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		completed.Status = games.GameStatusCompleted
 		completed.ScoreA, completed.ScoreB = ptrInt(10), ptrInt(5)
 		format, replace := ROUNDROBIN, true
+		var began bool
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
@@ -457,6 +475,10 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 			},
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return []games.Game{completed}, nil
+			},
+			BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, p games.PendingQualifyingWrite) error {
+				began = true
+				return nil
 			},
 		}
 		resp, err := gamesTestAPI(mock).PostEventsV1EventIdGamesGenerate(gamesCtx(),
@@ -468,6 +490,7 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
+		assert.False(t, began, "the conflict check runs before any write step")
 	})
 }
 
@@ -478,11 +501,13 @@ func TestGenerateRoundRobinReplaceScope(t *testing.T) {
 
 	qualifying := scheduledGame(eventID, 1, 1, 1, a, b)
 
-	var deleted []int
+	var staged []games.Game
 	format, replace := ROUNDROBIN, true
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
+			event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
+			event.LastGameNo = 50
+			return event, nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, teamIDs), nil
@@ -490,11 +515,8 @@ func TestGenerateRoundRobinReplaceScope(t *testing.T) {
 		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 			return []games.Game{qualifying}, nil
 		},
-		DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-			deleted = gameNos
-			return nil
-		},
-		CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
+		StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+			staged = gameList
 			return nil
 		},
 		GetTeamFunc: testTeamNames(),
@@ -507,25 +529,40 @@ func TestGenerateRoundRobinReplaceScope(t *testing.T) {
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
-	assert.Equal(t, []int{1}, deleted, "only QUALIFYING SCHEDULED rows are replaced")
+	require.Len(t, staged, 15, "a round-robin replace stages the full fresh revision")
+	for _, g := range staged {
+		assert.Greater(t, g.GameNo, 50, "only the newly minted rows are part of the target")
+		assert.NotEqual(t, qualifying.ID, g.ID)
+	}
 }
 
 func TestGenerateSwiss(t *testing.T) {
 	sixTeams := func() []uuid.UUID {
 		return []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
 	}
+	roundsIn := func(list []games.Game) map[int]int {
+		out := map[int]int{}
+		for _, g := range list {
+			if g.Phase == games.GamePhaseQualifying {
+				out[g.Round]++
+			}
+		}
+		return out
+	}
 
-	t.Run("replace of a non-last round succeeds", func(t *testing.T) {
+	t.Run("replace of a non-last round carries the other rounds", func(t *testing.T) {
 		eventID := uuid.New()
 		ids := sixTeams()
 		existing := append(scheduledRound(eventID, 1, 1, ids), scheduledRound(eventID, 2, 4, ids)...)
 		existing = append(existing, scheduledRound(eventID, 3, 7, ids)...)
 
-		var deleted []int
+		var staged []games.Game
 		format, replace, round := SWISS, true, 2
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
+				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
+				event.LastGameNo = 9
+				return event, nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, ids), nil
@@ -533,11 +570,8 @@ func TestGenerateSwiss(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return existing, nil
 			},
-			DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-				deleted = gameNos
-				return nil
-			},
-			CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
+			StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+				staged = gameList
 				return nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -548,9 +582,10 @@ func TestGenerateSwiss(t *testing.T) {
 		switch resp.(type) {
 		case PostEventsV1EventIdGamesGenerate200JSONResponse:
 		default:
-			t.Fatalf("replacing a non-last round must now succeed: %T", resp)
+			t.Fatalf("replacing a non-last round must succeed: %T", resp)
 		}
-		assert.Equal(t, []int{4, 5, 6}, deleted, "only the target round's SCHEDULED rows")
+		assert.Equal(t, map[int]int{1: 3, 2: 3, 3: 3}, roundsIn(staged),
+			"the target revision carries the untouched rounds and the regenerated round")
 	})
 
 	t.Run("replace preserves a result whose slot still holds the same pairing", func(t *testing.T) {
@@ -571,9 +606,10 @@ func TestGenerateSwiss(t *testing.T) {
 		roundTwo[0].Status = games.GameStatusCompleted
 		roundTwo[0].ScoreA, roundTwo[0].ScoreB = ptrInt(10), ptrInt(5)
 		roundTwo[0].Version = 2
+		preservedTarget := 9
+		roundTwo[0].MatchFormat = &games.MatchFormat{TargetScore: &preservedTarget}
 
-		var deleted []int
-		var created []games.Game
+		var staged []games.Game
 		format, replace, round := SWISS, true, 2
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
@@ -587,12 +623,8 @@ func TestGenerateSwiss(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return append(append([]games.Game{}, roundOne...), roundTwo...), nil
 			},
-			DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-				deleted = gameNos
-				return nil
-			},
-			CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-				created = gameList
+			StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+				staged = gameList
 				return nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -607,22 +639,25 @@ func TestGenerateSwiss(t *testing.T) {
 		default:
 			t.Fatalf("preserving a matching result must succeed: %T", resp)
 		}
-		assert.NotContains(t, deleted, 4, "the result row is never in the delete set")
-		assert.Len(t, created, 2, "the result's slot is not regenerated")
+		assert.Equal(t, map[int]int{1: 3, 2: 3}, roundsIn(staged),
+			"the carried round and the regenerated round are both in the target")
 
-		// The response is the round's whole schedule, not only the rows this
-		// request wrote: the preserved result is part of it, in schedule order.
-		require.Len(t, gamesResp.Games, 3, "the preserved result row is returned too")
-		for i, g := range gamesResp.Games {
-			assert.Equal(t, i+1, g.Seq, "games come back in round/seq order")
+		roundTwoResp := make([]Game, 0, 3)
+		for _, g := range gamesResp.Games {
+			if g.Round == 2 {
+				roundTwoResp = append(roundTwoResp, g)
+			}
 		}
-		require.NotNil(t, gamesResp.Games[0].GameNo)
-		assert.Equal(t, 4, *gamesResp.Games[0].GameNo, "the preserved result keeps its identity")
-		assert.Equal(t, GameStatusCOMPLETED, gamesResp.Games[0].Status)
-		require.NotNil(t, gamesResp.Games[0].ScoreA)
-		assert.Equal(t, 10, *gamesResp.Games[0].ScoreA)
-		require.NotNil(t, gamesResp.Games[1].GameNo)
-		assert.Equal(t, 7, *gamesResp.Games[1].GameNo, "the minted rows follow the result")
+		require.Len(t, roundTwoResp, 3)
+		assert.Equal(t, 4, *roundTwoResp[0].GameNo, "the preserved result keeps its identity")
+		assert.Equal(t, GameStatusCOMPLETED, roundTwoResp[0].Status)
+		require.NotNil(t, roundTwoResp[0].ScoreA)
+		assert.Equal(t, 10, *roundTwoResp[0].ScoreA)
+		require.NotNil(t, roundTwoResp[0].MatchFormat)
+		require.NotNil(t, roundTwoResp[0].MatchFormat.TargetScore)
+		assert.Equal(t, 9, *roundTwoResp[0].MatchFormat.TargetScore,
+			"the preserved result keeps its recorded format")
+		assert.Greater(t, *roundTwoResp[1].GameNo, 6, "minted rows follow the high-water mark")
 	})
 
 	t.Run("replace refuses a result whose slot holds another pairing", func(t *testing.T) {
@@ -635,7 +670,7 @@ func TestGenerateSwiss(t *testing.T) {
 		roundTwo[0].SideB = games.Side{TeamID: &unknownB}
 		roundTwo[0].ScoreA, roundTwo[0].ScoreB = ptrInt(10), ptrInt(5)
 
-		var deleted bool
+		var began bool
 		format, replace, round := SWISS, true, 2
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
@@ -647,8 +682,8 @@ func TestGenerateSwiss(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return append(scheduledRound(eventID, 1, 1, ids), roundTwo...), nil
 			},
-			DeleteScheduledGameFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {
-				deleted = true
+			BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error {
+				began = true
 				return nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -663,13 +698,14 @@ func TestGenerateSwiss(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
-		assert.False(t, deleted, "the conflict check must run before any delete")
+		assert.False(t, began, "the conflict check must run before any write step")
 	})
 
 	t.Run("round gaps are rejected", func(t *testing.T) {
 		eventID := uuid.New()
 		ids := sixTeams()
 		format, round := SWISS, 3
+		var began bool
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
@@ -679,6 +715,10 @@ func TestGenerateSwiss(t *testing.T) {
 			},
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return scheduledRound(eventID, 1, 1, ids), nil
+			},
+			BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error {
+				began = true
+				return nil
 			},
 			GetTeamFunc: testTeamNames(),
 		}
@@ -691,13 +731,14 @@ func TestGenerateSwiss(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
+		assert.False(t, began)
 	})
 
-	t.Run("next round appends", func(t *testing.T) {
+	t.Run("next round carries prior rounds into the new revision", func(t *testing.T) {
 		eventID := uuid.New()
 		ids := sixTeams()
 		format, round := SWISS, 2
-		var created []games.Game
+		var staged []games.Game
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
@@ -710,8 +751,8 @@ func TestGenerateSwiss(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return scheduledRound(eventID, 1, 1, ids), nil
 			},
-			CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-				created = gameList
+			StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+				staged = gameList
 				return nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -724,10 +765,13 @@ func TestGenerateSwiss(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
-		require.Len(t, created, 3)
+		require.Len(t, staged, 6, "prior round plus the new round")
+		assert.Equal(t, map[int]int{1: 3, 2: 3}, roundsIn(staged))
 		firstNo := 4
-		for i, g := range created {
-			assert.Equal(t, firstNo+i, g.GameNo, "numbers continue after the existing max")
+		for _, g := range staged {
+			if g.Round == 2 {
+				assert.GreaterOrEqual(t, g.GameNo, firstNo, "numbers continue after the existing max")
+			}
 		}
 	})
 }
@@ -787,7 +831,7 @@ func TestGenerateInfraFailureIs500(t *testing.T) {
 		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 			return nil, nil
 		},
-		CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
+		StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
 			return games.NewTimeoutError("write timed out")
 		},
 	}
@@ -1728,4 +1772,58 @@ func TestPutGameFormat(t *testing.T) {
 			t.Fatalf("unexpected response type: %T", resp)
 		}
 	})
+}
+
+func TestGenerateUsesConsistentAuthoritativeInputs(t *testing.T) {
+	eventID := uuid.New()
+	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+	var eventualParticipations, eventualGames, consistentParticipations, consistentGames bool
+	var began, committed bool
+
+	mock := &mockDB{
+		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
+		},
+		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			eventualParticipations = true
+			return nil, errors.New("eventual participation read must not be used for generation")
+		},
+		ListParticipationsForEventConsistentFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+			consistentParticipations = true
+			return confirmedParticipations(eventID, teamIDs), nil
+		},
+		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+			eventualGames = true
+			return nil, errors.New("eventual game read must not be used for generation")
+		},
+		ListGamesForEventConsistentFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+			consistentGames = true
+			return nil, nil
+		},
+		BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error {
+			began = true
+			return nil
+		},
+		CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error {
+			committed = true
+			return nil
+		},
+		GetTeamFunc: testTeamNames(),
+	}
+
+	format := ROUNDROBIN
+	resp, err := gamesTestAPI(mock).PostEventsV1EventIdGamesGenerate(gamesCtx(),
+		PostEventsV1EventIdGamesGenerateRequestObject{EventId: eventID, Body: &GenerateRequest{Format: format}})
+	require.NoError(t, err)
+	switch resp.(type) {
+	case PostEventsV1EventIdGamesGenerate200JSONResponse:
+	default:
+		t.Fatalf("generation must use the consistent ports: %T", resp)
+	}
+	assert.True(t, consistentParticipations)
+	assert.True(t, consistentGames)
+	assert.False(t, eventualParticipations, "generation must not use the eventual participation read")
+	assert.False(t, eventualGames, "generation must not use the eventual game read")
+	assert.True(t, began)
+	assert.True(t, committed)
 }

@@ -243,7 +243,10 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 		return a.generateErrorResponse(span, logger, err), nil
 	}
 
-	participations, err := a.db.ListParticipationsForEvent(ctx, request.EventId)
+	// Generation inputs are authoritative write inputs: read them strongly
+	// consistently after the event version, so a mutation reflected in the
+	// version cannot be missing from the schedule we are about to stage.
+	participations, err := a.db.ListParticipationsForEventConsistent(ctx, request.EventId)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -268,7 +271,7 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 		}, nil
 	}
 
-	existing, err := a.db.ListGamesForEvent(ctx, request.EventId)
+	existing, err := a.db.ListGamesForEventConsistent(ctx, request.EventId)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -279,17 +282,9 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 			Message: "Failed to generate schedule",
 		}, nil
 	}
-	// Build (and therefore validate) the whole replacement schedule before
-	// touching storage: a generator failure can never leave a half-deleted
-	// schedule behind.
-	schedule, err := a.buildSchedule(ctx, event.ID, *request.Body, existing, confirmed, nextGameNo(event.LastGameNo), order)
-	if err != nil {
-		return a.generateErrorResponse(span, logger, err), nil
-	}
-
-	// Match format is display metadata applied to the rows this request
-	// generates. Preserved result rows keep the format they were recorded
-	// with.
+	// Match format is display metadata applied only to the rows this request
+	// generates. Preserved results and carried rounds keep the format they
+	// were recorded with.
 	format := matchFormatFromApi(request.Body.MatchFormat)
 	if format != nil {
 		if err := format.Validate(); err != nil {
@@ -299,30 +294,48 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 			}, nil
 		}
 	}
-	for i := range schedule.games {
-		schedule.games[i].MatchFormat = format
-	}
 
-	// Validation needs no exclusivity, so the epoch grant comes after every
-	// cheap 409 and after buildSchedule: a refused generate does not bump the
-	// event Version or ScheduleGeneration. The grant still serializes the
-	// writes against the event snapshot this handler validated, because any
-	// concurrent schedule writer bumps that Version and makes the grant fail.
-	epoch, err := a.db.BeginScheduleWrite(ctx, event.ID, event.Version)
+	// Build (and therefore validate) the whole replacement schedule before
+	// touching storage: a generator failure can never leave a half-built
+	// revision behind.
+	schedule, err := a.buildSchedule(ctx, event.ID, *request.Body, existing, confirmed, nextGameNo(event.LastGameNo), order, format)
 	if err != nil {
 		return a.generateErrorResponse(span, logger, err), nil
 	}
 
-	if err := a.applySchedule(ctx, event.ID, epoch, schedule); err != nil {
+	// The generation is staged under a new revision and becomes visible only
+	// on commit. Validation needs no exclusivity, so the begin comes after
+	// every cheap 409 and after buildSchedule: a refused generate does not
+	// bump the event Version. The begin CAS serializes against the event
+	// snapshot this handler validated; staging chunks are bound to the job,
+	// and any accepted active mutation clears the pending record so a stale
+	// job can neither stage nor commit.
+	job := games.PendingQualifyingWrite{
+		JobID:        uuid.New(),
+		BaseRevision: event.ActiveQualifyingRevision,
+		// Revisions come from the event-version namespace: begin increments
+		// the version to this value, so no later generation can ever reuse an
+		// abandoned revision's staged rows.
+		NewRevision:   event.Version + 1,
+		NewLastGameNo: lastGameNoFor(schedule.games, event.LastGameNo),
+	}
+	if err := a.db.BeginQualifyingWrite(ctx, event.ID, event.Version, job); err != nil {
 		return a.generateErrorResponse(span, logger, err), nil
 	}
+	if err := a.db.StageQualifyingGames(ctx, event.ID, job, schedule.games); err != nil {
+		return a.generateErrorResponse(span, logger, err), nil
+	}
+	if err := a.db.CommitQualifyingWrite(ctx, event.ID, job); err != nil {
+		return a.generateErrorResponse(span, logger, err), nil
+	}
+	for i := range schedule.games {
+		schedule.games[i].Revision = job.NewRevision
+	}
 
-	// The response is the event's schedule after the write, not just the rows
-	// this request wrote: preserved results are still on the schedule order.
-	all := make([]games.Game, 0, len(schedule.games)+len(schedule.preserved))
-	all = append(all, schedule.games...)
-	all = append(all, schedule.preserved...)
-	all = scheduleOrder(all)
+	// The response is the event's new active schedule, not just a diff. The
+	// target revision is self-contained: it includes preserved results and
+	// any carried Swiss rounds.
+	all := scheduleOrder(schedule.games)
 
 	names := a.teamNames(ctx, teamIDsInGames(all))
 
@@ -345,14 +358,12 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 	return PostEventsV1EventIdGamesGenerate200JSONResponse{Games: resp}, nil
 }
 
-// generatedSchedule is the fully validated result of a generate request: the
-// games to write, the recorded results the regeneration kept out of the write
-// set, and the unplayed game numbers it replaces. preserved rows are response
-// material only; they are never deleted or rewritten.
+// generatedSchedule is the fully validated next active revision: the complete
+// set of QUALIFYING rows that will be staged under the new revision. It is
+// self-contained, so preserved results and carried Swiss rounds are included
+// as rows rather than left behind in the old revision.
 type generatedSchedule struct {
-	games     []games.Game
-	preserved []games.Game
-	delete    []int
+	games []games.Game
 }
 
 // scheduleOrder returns games in schedule order: QUALIFYING before PLAYOFF,
@@ -371,13 +382,13 @@ func scheduleOrder(in []games.Game) []games.Game {
 	return out
 }
 
-func (a *API) buildSchedule(ctx context.Context, eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, next int, order games.TiebreakOrder) (generatedSchedule, error) {
+func (a *API) buildSchedule(ctx context.Context, eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, next int, order games.TiebreakOrder, format *games.MatchFormat) (generatedSchedule, error) {
 	switch body.Format {
 	case ROUNDROBIN:
 		if body.Round != nil {
 			return generatedSchedule{}, errRoundAppliesToSwissOnly
 		}
-		return buildRoundRobin(eventID, body, existing, confirmed, next)
+		return buildRoundRobin(eventID, body, existing, confirmed, next, format)
 	case SWISS:
 		if body.Mirror != nil && *body.Mirror {
 			return generatedSchedule{}, errMirrorAppliesToRoundRobinOnly
@@ -386,7 +397,7 @@ func (a *API) buildSchedule(ctx context.Context, eventID uuid.UUID, body Generat
 		if err != nil {
 			return generatedSchedule{}, err
 		}
-		return buildSwiss(ctx, eventID, body, existing, confirmed, names, next, order)
+		return buildSwiss(ctx, eventID, body, existing, confirmed, names, next, order, format)
 	default:
 		return generatedSchedule{}, errUnknownFormat
 	}
@@ -399,12 +410,12 @@ var (
 )
 
 // buildRoundRobin regenerates the whole qualifying schedule. Recorded
-// results are never deleted: the delete set holds only unplayed rows, and a
-// generated game that would land on a recorded result's slot is dropped when
-// it is the same pairing. A different pairing at that slot means the
-// regenerated field disagrees with what was played, so the request is
-// refused (the admin can retract the result first).
-func buildRoundRobin(eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, next int) (generatedSchedule, error) {
+// results are never dropped: a generated game whose slot holds the same
+// pairing is preserved as-is, and the preserved row is staged into the new
+// revision. A different pairing at that slot means the regenerated field
+// disagrees with what was played, so the request is refused (the admin can
+// retract the result first).
+func buildRoundRobin(eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, next int, format *games.MatchFormat) (generatedSchedule, error) {
 	if len(existing) > 0 && !replaceRequested(body) {
 		return generatedSchedule{}, &conflictError{msg: "Games already exist; pass replace to regenerate"}
 	}
@@ -427,15 +438,17 @@ func buildRoundRobin(eventID uuid.UUID, body GenerateRequest, existing []games.G
 	if err != nil {
 		return generatedSchedule{}, err
 	}
+	applyMatchFormat(minted, format)
 
-	return generatedSchedule{
-		games:     minted,
-		preserved: preserved,
-		delete:    deletableGameNumbers(existing),
-	}, nil
+	// The new revision must contain the preserved results too: after commit
+	// the old active revision is no longer visible.
+	target := make([]games.Game, 0, len(minted)+len(preserved))
+	target = append(target, minted...)
+	target = append(target, preserved...)
+	return generatedSchedule{games: target}, nil
 }
 
-func buildSwiss(ctx context.Context, eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, names map[string]string, next int, order games.TiebreakOrder) (generatedSchedule, error) {
+func buildSwiss(ctx context.Context, eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, names map[string]string, next int, order games.TiebreakOrder, format *games.MatchFormat) (generatedSchedule, error) {
 	max := maxRound(existing)
 	round := max + 1
 	if body.Round != nil {
@@ -447,11 +460,9 @@ func buildSwiss(ctx context.Context, eventID uuid.UUID, body GenerateRequest, ex
 		}
 	}
 
-	prior := existing
-	var deleteNumbers []int
+	prior := qualifyingGames(existing)
 	if replaceRequested(body) {
-		deleteNumbers = roundDeletableGameNumbers(existing, round)
-		prior = withoutQualifyingRound(existing, round)
+		prior = qualifyingGamesWithoutRound(existing, round)
 	} else if body.Round != nil && round != max+1 {
 		if round <= max {
 			return generatedSchedule{}, &conflictError{msg: "Swiss round already generated"}
@@ -474,43 +485,38 @@ func buildSwiss(ctx context.Context, eventID uuid.UUID, body GenerateRequest, ex
 	if err != nil {
 		return generatedSchedule{}, err
 	}
+	applyMatchFormat(minted, format)
 
-	return generatedSchedule{
-		games:     minted,
-		preserved: preserved,
-		delete:    deleteNumbers,
-	}, nil
+	// The target revision carries every qualifying row that must remain
+	// visible (prior rounds, or the rounds around a replaced one) plus the
+	// preserved results and the newly minted rows.
+	target := make([]games.Game, 0, len(prior)+len(minted)+len(preserved))
+	target = append(target, prior...)
+	target = append(target, minted...)
+	target = append(target, preserved...)
+	return generatedSchedule{games: target}, nil
 }
 
-// applySchedule runs the generate protocol after the caller's epoch grant:
-// reserve the minted game numbers on the event item first, then delete the
-// swept unplayed rows, then write the new rows in chunked transactions that
-// check the event epoch. Reserving first means a failure in the delete or
-// write phase burns numbers rather than making a retry re-mint numbers that
-// were briefly visible. The reservation makes minting exact even if another
-// schedule writer starts between steps. What is not atomic: chunks are
-// individually atomic, so a failure after some chunks have committed leaves a
-// partial schedule; results are never part of the delete set and result slots
-// block puts, so no result is destroyed. Retrying the replace sweeps the
-// leftovers and preserves recorded results.
-func (a *API) applySchedule(ctx context.Context, eventID uuid.UUID, epoch int, schedule generatedSchedule) error {
-	if len(schedule.games) > 0 {
-		last := schedule.games[len(schedule.games)-1].GameNo
-		reservedEpoch, err := a.db.ReserveGameNumbers(ctx, eventID, epoch, last)
-		if err != nil {
-			return err
-		}
-		epoch = reservedEpoch
-	}
-	if len(schedule.delete) > 0 {
-		if err := a.db.DeleteGames(ctx, eventID, epoch, schedule.delete); err != nil {
-			return err
+// lastGameNoFor returns the monotonic high-water mark the commit installs:
+// the previous mark, or the largest game number in the target revision if it
+// already carries higher preserved numbers.
+func lastGameNoFor(target []games.Game, previous int) int {
+	last := previous
+	for _, g := range target {
+		if g.GameNo > last {
+			last = g.GameNo
 		}
 	}
-	if len(schedule.games) == 0 {
-		return nil
+	return last
+}
+
+// applyMatchFormat sets the requested display format on newly minted rows.
+// Carried Swiss rounds and preserved results are not touched: their recorded
+// format belongs to the existing row, not to this request.
+func applyMatchFormat(list []games.Game, format *games.MatchFormat) {
+	for i := range list {
+		list[i].MatchFormat = format
 	}
-	return a.db.CreateGames(ctx, eventID, epoch, schedule.games)
 }
 
 func (a *API) generateErrorResponse(span trace.Span, logger *slog.Logger, err error) PostEventsV1EventIdGamesGenerateResponseObject {
@@ -580,9 +586,9 @@ func mintGameNos(generated []games.Game, next int) ([]games.Game, error) {
 }
 
 // rejectLiveQualifyingGames is the regeneration preflight: a replace must not
-// sweep unplayed rows and then collide with a game that is being played. A
-// nil round scans every QUALIFYING game (round robin); a round limits the scan
-// to that Swiss round. It runs before BeginScheduleWrite and before any delete.
+// supersede the active revision while a game is being played. A nil round
+// scans every QUALIFYING game (round robin); a round limits the scan to that
+// Swiss round. It runs before BeginQualifyingWrite and before any staging.
 func rejectLiveQualifyingGames(existing []games.Game, round *int) error {
 	for _, g := range existing {
 		if g.Phase != games.GamePhaseQualifying {
@@ -599,37 +605,35 @@ func rejectLiveQualifyingGames(existing []games.Game, round *int) error {
 	return nil
 }
 
-// deletableGameNumbers returns the QUALIFYING rows a replace may delete:
-// SCHEDULED, BYE, and CANCELLED rows carry no result. Recorded results and
-// every PLAYOFF row are left alone.
-func deletableGameNumbers(existing []games.Game) []int {
-	var out []int
+// qualifyingGames returns the active QUALIFYING rows a new revision must
+// carry forward. PLAYOFF rows live outside the revision and are never part of
+// a qualifying target.
+func qualifyingGames(existing []games.Game) []games.Game {
+	out := make([]games.Game, 0, len(existing))
 	for _, g := range existing {
-		if g.Phase != games.GamePhaseQualifying || !g.Status.Deletable() {
-			continue
+		if g.Phase == games.GamePhaseQualifying {
+			out = append(out, g)
 		}
-		out = append(out, g.GameNo)
 	}
 	return out
 }
 
-func roundDeletableGameNumbers(existing []games.Game, round int) []int {
-	var out []int
+func qualifyingGamesWithoutRound(existing []games.Game, round int) []games.Game {
+	out := make([]games.Game, 0, len(existing))
 	for _, g := range existing {
-		if g.Phase != games.GamePhaseQualifying || g.Round != round || !g.Status.Deletable() {
-			continue
+		if g.Phase == games.GamePhaseQualifying && g.Round != round {
+			out = append(out, g)
 		}
-		out = append(out, g.GameNo)
 	}
 	return out
 }
 
 // preserveRecordedResults splits a generated schedule around recorded results:
 // a generated game whose (round, seq) slot holds a result with the same
-// pairing is dropped from the write set and returned in preserved (the result
-// already settles that game). A different pairing at the same slot means the
-// regenerated schedule disagrees with what was actually played, so the request
-// is refused; nothing is written or deleted before this check.
+// pairing is dropped from the generated set and returned in preserved (the
+// result already settles that game). A different pairing at the same slot
+// means the regenerated schedule disagrees with what was actually played, so
+// the request is refused before any staging.
 func preserveRecordedResults(generated, existing []games.Game) (remaining, preserved []games.Game, err error) {
 	type slot struct{ round, seq int }
 	results := map[slot]games.Game{}
@@ -673,17 +677,6 @@ func unorderedPairKey(a, b uuid.UUID) string {
 		return a.String() + "|" + b.String()
 	}
 	return b.String() + "|" + a.String()
-}
-
-func withoutQualifyingRound(existing []games.Game, round int) []games.Game {
-	out := make([]games.Game, 0, len(existing))
-	for _, g := range existing {
-		if g.Phase == games.GamePhaseQualifying && g.Round == round {
-			continue
-		}
-		out = append(out, g)
-	}
-	return out
 }
 
 func isResultStatus(status games.GameStatus) bool {
@@ -763,6 +756,7 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 		MatchFormat: matchFormatFromApi(request.Body.MatchFormat),
 		StartTime:   request.Body.StartTime,
 		Version:     1,
+		Revision:    event.ActiveQualifyingRevision,
 	}
 	if err := game.Validate(); err != nil {
 		return a.createGameErrorResponse(span, logger, err), nil

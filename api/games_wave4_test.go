@@ -128,7 +128,7 @@ func TestDeleteAllowsUnplayedRowsAndRefusesResults(t *testing.T) {
 	}
 }
 
-func TestRoundRobinReplaceSweepsByeAndCancelledRows(t *testing.T) {
+func TestRoundRobinReplaceStagesACompleteFreshRevision(t *testing.T) {
 	eventID := uuid.New()
 	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
 
@@ -139,7 +139,8 @@ func TestRoundRobinReplaceSweepsByeAndCancelledRows(t *testing.T) {
 	}
 	existing[2].Status = games.GameStatusCancelled
 
-	var deleted []int
+	var staged []games.Game
+	var committed bool
 	format, replace := ROUNDROBIN, true
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
@@ -151,11 +152,12 @@ func TestRoundRobinReplaceSweepsByeAndCancelledRows(t *testing.T) {
 		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 			return existing, nil
 		},
-		DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-			deleted = gameNos
+		StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+			staged = gameList
 			return nil
 		},
-		CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
+		CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error {
+			committed = true
 			return nil
 		},
 		GetTeamFunc: testTeamNames(),
@@ -168,7 +170,13 @@ func TestRoundRobinReplaceSweepsByeAndCancelledRows(t *testing.T) {
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
-	assert.ElementsMatch(t, []int{2, 3, 4}, deleted, "BYE and CANCELLED rows are swept with SCHEDULED rows")
+	require.True(t, committed)
+	require.Len(t, staged, 15, "the target revision is the full fresh round robin")
+	for _, g := range staged {
+		assert.Equal(t, games.GamePhaseQualifying, g.Phase)
+		assert.NotEqual(t, games.GameStatusBye, g.Status)
+		assert.NotEqual(t, games.GameStatusCancelled, g.Status)
+	}
 }
 
 // TestGenerateStrandedFieldIsHonest409 pins the handler mapping for the
@@ -190,7 +198,7 @@ func TestGenerateStrandedFieldIsHonest409(t *testing.T) {
 		priors = append(priors, g)
 	}
 
-	var created, deleted bool
+	var staged, committed bool
 	format, round := SWISS, 2
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
@@ -202,12 +210,12 @@ func TestGenerateStrandedFieldIsHonest409(t *testing.T) {
 		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 			return priors, nil
 		},
-		DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-			deleted = true
+		StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+			staged = true
 			return nil
 		},
-		CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-			created = true
+		CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error {
+			committed = true
 			return nil
 		},
 		// Standings order does not matter to the dead end: the precheck scans
@@ -226,8 +234,8 @@ func TestGenerateStrandedFieldIsHonest409(t *testing.T) {
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
-	assert.False(t, deleted)
-	assert.False(t, created)
+	assert.False(t, staged)
+	assert.False(t, committed)
 }
 
 // TestGenerateBudgetExceededMapsToActionable409 keeps the budget message
@@ -305,12 +313,14 @@ func TestMidFlightResultReplaceIsAbortedAndRecoverable(t *testing.T) {
 	}
 	existing := append([]games.Game(nil), generated...)
 
-	var deleted []int
-	var created []games.Game
-	deleteCalls := 0
+	var stageds [][]games.Game
+	stageCalls := 0
+	commitCalls := 0
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
+			event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
+			event.LastGameNo = 120
+			return event, nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, teamIDs), nil
@@ -318,17 +328,17 @@ func TestMidFlightResultReplaceIsAbortedAndRecoverable(t *testing.T) {
 		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 			return existing, nil
 		},
-		DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-			deleteCalls++
-			if deleteCalls == 1 {
-				// The second chunk hits a row whose Version moved.
+		StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+			stageCalls++
+			stageds = append(stageds, gameList)
+			if stageCalls == 1 {
+				// A result lands between chunks; the staged job is superseded.
 				return games.NewVersionConflictError("a result landed mid-flight", nil)
 			}
-			deleted = gameNos
 			return nil
 		},
-		CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-			created = gameList
+		CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error {
+			commitCalls++
 			return nil
 		},
 		GetTeamFunc: testTeamNames(),
@@ -344,9 +354,12 @@ func TestMidFlightResultReplaceIsAbortedAndRecoverable(t *testing.T) {
 	default:
 		t.Fatalf("unexpected response type: %T", first)
 	}
-	assert.Empty(t, created, "the new schedule is not written after a refused delete")
+	assert.Equal(t, 0, commitCalls, "a failed stage must not commit")
+	require.Len(t, stageds, 1)
+	assert.Len(t, stageds[0], 120, "the first attempt stages the whole target before failing")
 
-	// The mid-flight result survives; the retry sees it as a recorded result.
+	// The mid-flight result survives in the active revision; the retry sees it
+	// as a recorded result and carries it into the next target revision.
 	result := existing[60]
 	result.Status = games.GameStatusCompleted
 	result.ScoreA, result.ScoreB = ptrInt(10), ptrInt(5)
@@ -359,11 +372,28 @@ func TestMidFlightResultReplaceIsAbortedAndRecoverable(t *testing.T) {
 	switch second.(type) {
 	case PostEventsV1EventIdGamesGenerate200JSONResponse:
 	default:
-		t.Fatalf("the retry must recover the partial state: %T", second)
+		t.Fatalf("the retry must recover: %T", second)
 	}
-	assert.NotContains(t, deleted, result.GameNo, "the recorded result is not in the delete set")
-	assert.Len(t, deleted, 119, "every unplayed leftover is swept in two chunks")
-	assert.Len(t, created, 119, "the result's slot is not regenerated")
+	assert.Equal(t, 1, commitCalls)
+	require.Len(t, stageds, 2)
+	target := stageds[1]
+	require.Len(t, target, 120, "the preserved result is part of the self-contained revision")
+	preserved := 0
+	for _, g := range target {
+		if g.GameNo == result.GameNo {
+			preserved++
+			assert.Equal(t, games.GameStatusCompleted, g.Status)
+		}
+		if g.GameNo > 120 {
+			preserved += 0
+		}
+	}
+	assert.Equal(t, 1, preserved, "the result keeps its identity in the new revision")
+	for _, g := range target {
+		if g.GameNo <= 120 && g.GameNo != result.GameNo {
+			t.Fatalf("unexpected old game number %d in the fresh target", g.GameNo)
+		}
+	}
 }
 
 func TestStandingsTiebreakersPerEvent(t *testing.T) {

@@ -347,7 +347,7 @@ func TestUpdateEvent(t *testing.T) {
 		require.NoError(t, db.UpdateEvent(ctx, event))
 	})
 
-	t.Run("schedule counters and tiebreakers survive a PATCH", func(t *testing.T) {
+	t.Run("revision and game-number state survive a PATCH", func(t *testing.T) {
 		resetTable(ctx)
 		event := events.Event{
 			ID:        uuid.New(),
@@ -364,26 +364,37 @@ func TestUpdateEvent(t *testing.T) {
 		}
 		require.NoError(t, db.CreateEvent(ctx, event))
 
-		// A schedule write advances the counters.
-		_, err := db.BeginScheduleWrite(ctx, event.ID, event.Version)
-		require.NoError(t, err)
-		_, err = db.ReserveGameNumbers(ctx, event.ID, event.Version+1, 12)
-		require.NoError(t, err)
+		// A committed generation advances the active revision and the
+		// high-water mark. A pending job installed afterwards must be dropped
+		// by any accepted event PATCH.
+		committed := createActiveGames(t, ctx, event.ID, []games.Game{
+			testGame(event.ID, 12, games.GamePhaseQualifying, 1, 1),
+		})
+		pending := games.PendingQualifyingWrite{
+			JobID:         uuid.New(),
+			BaseRevision:  committed.ActiveQualifyingRevision,
+			NewRevision:   committed.Version + 1,
+			NewLastGameNo: 20,
+		}
+		require.NoError(t, db.BeginQualifyingWrite(ctx, event.ID, committed.Version, pending))
 
 		// A body PATCH runs through the domain update, which must carry the
-		// counters forward rather than let the full-item Put erase them.
+		// active revision and high-water mark forward while dropping pending.
 		body := event
 		body.Name = "Renamed Event"
 		updated, err := events.UpdateEvent(ctx, db, event.ID, body)
 		require.NoError(t, err)
-		assert.Equal(t, 4, updated.Version)
-		assert.Equal(t, 1, updated.ScheduleGeneration)
+		assert.Equal(t, committed.Version+2, updated.Version)
+		assert.Equal(t, committed.ActiveQualifyingRevision, updated.ActiveQualifyingRevision)
+		assert.Nil(t, updated.PendingQualifyingWrite)
 		assert.Equal(t, 12, updated.LastGameNo)
 		assert.Equal(t, event.Tiebreakers, updated.Tiebreakers)
 
 		got, err := db.GetEvent(ctx, event.ID)
 		require.NoError(t, err)
-		assert.Equal(t, 1, got.ScheduleGeneration, "PATCH must not erase the generation counter")
+		assert.Equal(t, committed.ActiveQualifyingRevision, got.ActiveQualifyingRevision,
+			"PATCH must not erase the active revision")
+		assert.Nil(t, got.PendingQualifyingWrite, "an accepted PATCH supersedes the pending generation")
 		assert.Equal(t, 12, got.LastGameNo, "PATCH must not erase the game-number high-water mark")
 		assert.Equal(t, event.Tiebreakers, got.Tiebreakers)
 	})

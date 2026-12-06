@@ -2,6 +2,7 @@ package dynamo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -157,6 +158,15 @@ func makeTable(ctx context.Context) error {
 		},
 	})
 	if err != nil {
+		var inUse *types.ResourceInUseException
+		if errors.As(err, &inUse) {
+			// A previous interrupted run can leave the table behind. Local
+			// DynamoDB Local does not allow CreateTable to replace it, so
+			// clear it and retry once.
+			_, _ = dynamoClient.DeleteTable(ctx, &dynamodb.DeleteTableInput{TableName: aws.String(tableName)})
+			time.Sleep(500 * time.Millisecond)
+			return makeTable(ctx)
+		}
 		return fmt.Errorf("failed to create table: %w", err)
 	}
 

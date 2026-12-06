@@ -37,11 +37,15 @@ type Event struct {
 	Media                 []EventMediaItem
 	MailingListGroupID    *string
 	Phase                 EventPhase
-	// ScheduleGeneration counts accepted schedule writes. A generate takes its
-	// epoch only after the request validated and the schedule built, but the
-	// grant itself counts: a later write failure can leave it advanced. It is
-	// an internal audit counter, not part of the event body.
-	ScheduleGeneration int
+	// ActiveQualifyingRevision names the revision of QUALIFYING rows that
+	// ordinary reads see. Staged generations write other revisions that stay
+	// invisible until a commit makes one active. Zero means no revision has
+	// been committed yet.
+	ActiveQualifyingRevision int
+	// PendingQualifyingWrite is the in-flight generation record. Any accepted
+	// active event-scoped mutation supersedes it. It is internal write state,
+	// not part of the event body.
+	PendingQualifyingWrite *games.PendingQualifyingWrite
 	// LastGameNo is the per-event high-water mark for game numbers. It never
 	// decreases, so a number is never recycled after a delete, and it makes
 	// minting exact under the schedule-write guard.
@@ -126,11 +130,17 @@ type Repository interface {
 	// ListGamesForEvent is read by the FINALIZED transition precondition:
 	// finalize is refused while any game is still unresolved.
 	ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
+	// ListGamesForEventConsistent is the strongly consistent variant used by
+	// the finalize precondition so a result committed before the event read
+	// cannot be missing.
+	ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
 
 	// ReplaceBracket commits a bracket generation or regeneration as one
 	// transaction: event version and phase CAS, the PLAYOFFS transition,
 	// version increment, LastGameNo advance, the seed snapshot, and every
-	// bracket row. No marker or abort path exists.
+	// bracket row. It also clears any pending qualifying generation, so a
+	// staged job cannot commit after the bracket won. No marker or abort path
+	// exists.
 	ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
 	// GetBracketSnapshot returns the snapshot frozen by the last bracket
 	// commit. A false result means no bracket has been committed.
@@ -194,7 +204,7 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	// event keeps working without the check so body-only updates remain
 	// available.
 	if nextPhase == EventPhaseFinalized && existingPhase != EventPhaseFinalized {
-		storedGames, err := repo.ListGamesForEvent(ctx, id)
+		storedGames, err := repo.ListGamesForEventConsistent(ctx, id)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -226,15 +236,17 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		Media:                 event.Media,
 		MailingListGroupID:    existingEvent.MailingListGroupID,
 		Phase:                 nextPhase,
-		// Schedule counters are schedule state, not event-body fields: a PATCH
-		// must carry them forward or the next schedule write would restart
-		// minting from zero. Tiebreakers are body fields: the PATCH body is a
-		// full replacement, and an absent list means the default order.
-		ScheduleGeneration: existingEvent.ScheduleGeneration,
-		LastGameNo:         existingEvent.LastGameNo,
-		Tiebreakers:        event.Tiebreakers,
-		ChampionTeamID:     existingEvent.ChampionTeamID,
-		PlayoffFieldSize:   event.PlayoffFieldSize,
+		// Revision and game-number state are schedule state, not event-body
+		// fields: a PATCH must carry the active revision and high-water mark
+		// forward or the next schedule write would restart minting from zero.
+		// Pending is deliberately and structurally dropped: an accepted
+		// event-scoped mutation supersedes any in-flight generation.
+		ActiveQualifyingRevision: existingEvent.ActiveQualifyingRevision,
+		PendingQualifyingWrite:   nil,
+		LastGameNo:               existingEvent.LastGameNo,
+		Tiebreakers:              event.Tiebreakers,
+		ChampionTeamID:           existingEvent.ChampionTeamID,
+		PlayoffFieldSize:         event.PlayoffFieldSize,
 	}
 
 	err = repo.UpdateEvent(ctx, updatedEvent)

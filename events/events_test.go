@@ -47,6 +47,10 @@ func (m *mockRepository) ListGamesForEvent(ctx context.Context, eventID uuid.UUI
 	return nil, nil
 }
 
+func (m *mockRepository) ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+	return m.ListGamesForEvent(ctx, eventID)
+}
+
 func (m *mockRepository) ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error {
 	if m.ReplaceBracketFunc != nil {
 		return m.ReplaceBracketFunc(ctx, eventID, expectedVersion, expectedPhase, snapshot, lastGameNo, bracket)

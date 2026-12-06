@@ -192,6 +192,28 @@ type Game struct {
 	MatchFormat       *MatchFormat
 	StartTime         *time.Time
 	Version           int
+	// Revision is the qualifying revision that owns this row. Revision zero is
+	// a real initial revision, so the zero value is not a sentinel: active
+	// write callers must supply the revision they read (including zero). A
+	// stale Game therefore carries its old revision and cannot land on a newer
+	// active revision. PLAYOFF rows use 0 because they are outside the
+	// qualifying revision namespace.
+	Revision int
+}
+
+// PendingQualifyingWrite is the event-resident record of a qualifying
+// generation in flight (ADR-0010). Staged rows are written under NewRevision
+// and stay invisible until CommitQualifyingWrite makes it active. JobID
+// identifies the one writer allowed to stage or commit; BaseRevision is the
+// active revision the generation read; NewLastGameNo is the monotonic
+// LastGameNo the commit will install. NewRevision is allocated from the event
+// version namespace at begin (the post-begin version), so an abandoned
+// staged revision is never reused by a later generation.
+type PendingQualifyingWrite struct {
+	JobID         uuid.UUID
+	BaseRevision  int
+	NewRevision   int
+	NewLastGameNo int
 }
 
 // Repository is the persistence port for games. ListGamesForEvent returns
@@ -199,86 +221,78 @@ type Game struct {
 // implementation must order phases explicitly rather than relying on key
 // order.
 //
-// Concurrent schedule writes are serialized by the event's Version: every
-// method that changes the schedule takes the event version it read and
-// advances it together with the row write (or, for a generated batch, before
-// the batch). A writer whose read is stale fails the condition instead of
-// minting over it.
+// Qualifying rows live in a revision-scoped partition. Ordinary reads resolve
+// the event's ActiveQualifyingRevision first and then read only that revision
+// plus PLAYOFF rows, so staged rows are invisible. Concurrent schedule writes
+// are serialized by the event's Version and active revision: every method that
+// changes the schedule takes both from the read it made and advances the
+// Version together with the row write.
 type Repository interface {
 	GetGameByNumber(ctx context.Context, eventID uuid.UUID, gameNo int) (Game, error)
 	ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]Game, error)
 
-	// ListGamesForEventConsistent reads every game page with strong
-	// consistency. Bracket generation uses it for the seed inputs so a result
-	// committed before the event-version read can never be missing from the
-	// snapshot.
+	// ListGamesForEventConsistent reads the active event revision and then
+	// every page of the active qualifying revision plus PLAYOFF rows with
+	// strong consistency. Bracket generation uses it for the seed inputs so a
+	// result committed before the event-version read can never be missing from
+	// the snapshot.
 	ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]Game, error)
 
-	// BeginScheduleWrite is the epoch grant for a multi-step qualifying
-	// schedule write (generate): it advances ScheduleGeneration and Version
-	// only when the event still carries expectedVersion and is QUALIFYING. It
-	// returns the new event Version, which later steps of the same write pass
-	// as their epoch. It writes no games, so a read taken after a successful
-	// grant cannot be raced by another schedule writer without that writer
-	// invalidating this epoch.
-	BeginScheduleWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
+	// BeginQualifyingWrite installs a pending generation when the event still
+	// carries expectedVersion, is QUALIFYING, and is still based on the
+	// pending write's BaseRevision. It increments the event Version but leaves
+	// the active schedule and LastGameNo untouched, so the old revision stays
+	// fully visible. A newer begin supersedes an abandoned pending job.
+	BeginQualifyingWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending PendingQualifyingWrite) error
 
-	// ReserveGameNumbers advances the event's LastGameNo high-water mark to
-	// lastGameNo (never backwards) and advances Version when expectedVersion
-	// still matches. Mints are exact and never recycled after a delete.
-	// Returns the new event Version.
-	ReserveGameNumbers(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
+	// StageQualifyingGames writes the generated rows under pending.NewRevision
+	// in chunks. Every chunk is conditionally bound to the same pending JobID
+	// and base revision, so a superseded job can never stage another chunk.
+	// Staged rows are not visible to active reads.
+	StageQualifyingGames(ctx context.Context, eventID uuid.UUID, pending PendingQualifyingWrite, gameList []Game) error
 
-	// CreateGames writes a generated qualifying schedule. The write requires
-	// the event to still be at epochVersion and QUALIFYING, and every game may
-	// only replace a missing or SCHEDULED row: a preserved result blocks its
-	// slot instead of being overwritten. A batch is not atomic as a whole, so
-	// a mid-flight result or a concurrent epoch change can leave earlier games
-	// written; the caller aborts and a later replace sweeps the unplayed
-	// leftovers.
-	CreateGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []Game) error
-
-	// DeleteGames deletes the named unplayed games. Rows are resolved from a
-	// pre-delete read; every delete requires that row's Version and that the
-	// row is still deletable (SCHEDULED/BYE/CANCELLED), and the event must
-	// still be at epochVersion and QUALIFYING. A result recorded after the
-	// pre-delete read advances the row's Version, so a later delete of that
-	// row fails; earlier deletions may already have committed. Results
-	// themselves are never deleted.
-	DeleteGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
+	// CommitQualifyingWrite atomically verifies the pending JobID, base
+	// revision, new revision, and new LastGameNo; sets
+	// ActiveQualifyingRevision to the new revision; advances LastGameNo;
+	// clears the pending record; and increments the event Version. A stale or
+	// superseded job cannot commit.
+	CommitQualifyingWrite(ctx context.Context, eventID uuid.UUID, pending PendingQualifyingWrite) error
 
 	// CreateScheduledGame folds the schedule guard and the row write into one
-	// operation: the event update (Version CAS, QUALIFYING phase,
-	// ScheduleGeneration +1, LastGameNo = game.GameNo) and the create happen
+	// operation: the event update (Version CAS, QUALIFYING phase, active
+	// revision, pending clear, LastGameNo = game.GameNo) and the create happen
 	// together or not at all. The caller mints game.GameNo from the
-	// high-water mark it read; a concurrent schedule writer that committed
-	// first leaves that Version stale, so the whole write fails rather than
-	// minting a duplicate. The new row requires an empty slot.
+	// high-water mark it read; a concurrent writer that committed first leaves
+	// that Version stale, so the whole write fails rather than minting a
+	// duplicate. The new row requires an empty slot.
 	CreateScheduledGame(ctx context.Context, eventID uuid.UUID, expectedVersion int, game Game) error
 
-	// DeleteScheduledGame advances the schedule generation and deletes a
-	// SCHEDULED/BYE/CANCELLED row together, requiring the row's Version and
-	// the event's expectedVersion. Results are refused.
+	// DeleteScheduledGame removes a SCHEDULED/BYE/CANCELLED row and increments
+	// the event Version, clears any pending generation, and requires the
+	// event's expectedVersion and the row's active revision. Results are
+	// refused.
 	DeleteScheduledGame(ctx context.Context, eventID uuid.UUID, expectedVersion int, game Game) error
 
-	// UpdateGameScheduleChecked advances the schedule generation and rewrites
-	// a SCHEDULED row, requiring the event's expectedVersion and the row's
-	// stored Version. When the edit moves the row's (round, seq) key, the old
-	// row is removed in the same write and the destination must be empty.
+	// UpdateGameScheduleChecked rewrites a SCHEDULED row and requires the
+	// event's expectedVersion, the row's active revision, and the row's stored
+	// Version. When the edit moves the row's (round, seq) key, the old row is
+	// removed in the same write and the destination must be empty.
 	UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated Game) error
 
 	// UpdateGameChecked writes a qualifying result. It requires the event to
-	// still be QUALIFYING and atomically bumps the event Version so an
-	// in-flight finalize is invalidated. It also requires the row's Version
+	// still be QUALIFYING and based on game.Revision, clears any pending
+	// generation, and atomically bumps the event Version so an in-flight
+	// finalize or commit is invalidated. It also requires the row's Version
 	// and GameNo: the GameNo makes a stale result fail against a row
 	// regenerated at the same (phase, round, seq) slot, which is a different
-	// game.
+	// game. Independent result writes on different games may both succeed.
 	UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game Game) error
 
 	// UpdateGameFormatChecked rewrites only the display match format. It is a
 	// narrow write, but it is still an event-scoped mutation: the event must
-	// be at expectedVersion and in the game's current phase, and the event
-	// Version advances atomically with the row write. It requires the row's
+	// be at expectedVersion, based on the game's active revision, and in the
+	// game's current phase; the event Version advances atomically with the
+	// row write and any pending generation is cleared. It requires the row's
 	// Version and GameNo so a concurrent edit cannot clobber a newer row.
 	UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, game Game) error
 
@@ -498,7 +512,8 @@ func requireContestedSides(g Game) error {
 // bracket row.
 func ValidateScheduleUpdate(stored, updated Game) error {
 	if stored.ID != updated.ID || stored.EventID != updated.EventID ||
-		stored.GameNo != updated.GameNo || stored.Phase != updated.Phase {
+		stored.GameNo != updated.GameNo || stored.Phase != updated.Phase ||
+		stored.Revision != updated.Revision {
 		return NewInvalidScheduleError("schedule update must preserve game identity", nil)
 	}
 	if stored.Status != GameStatusScheduled || updated.Status != GameStatusScheduled {

@@ -161,13 +161,12 @@ type mockDB struct {
 	GetGameByNumberFunc                      func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error)
 	ListGamesForEventFunc                    func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
 	ListGamesForEventConsistentFunc          func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
-	CreateGamesFunc                          func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error
+	BeginQualifyingWriteFunc                 func(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error
+	StageQualifyingGamesFunc                 func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error
+	CommitQualifyingWriteFunc                func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error
 	UpdateGameCheckedFunc                    func(ctx context.Context, eventID uuid.UUID, game games.Game) error
 	UpdateGameFormatCheckedFunc              func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	UpdateGameResultAdvancingFunc            func(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error
-	DeleteGamesFunc                          func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
-	BeginScheduleWriteFunc                   func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
-	ReserveGameNumbersFunc                   func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
 	CreateScheduledGameFunc                  func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	DeleteScheduledGameFunc                  func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	UpdateGameScheduleCheckedFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error
@@ -294,9 +293,23 @@ func (m *mockDB) ListGamesForEventConsistent(ctx context.Context, eventID uuid.U
 	return m.ListGamesForEvent(ctx, eventID)
 }
 
-func (m *mockDB) CreateGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-	if m.CreateGamesFunc != nil {
-		return m.CreateGamesFunc(ctx, eventID, epochVersion, gameList)
+func (m *mockDB) BeginQualifyingWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error {
+	if m.BeginQualifyingWriteFunc != nil {
+		return m.BeginQualifyingWriteFunc(ctx, eventID, expectedVersion, pending)
+	}
+	return nil
+}
+
+func (m *mockDB) StageQualifyingGames(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+	if m.StageQualifyingGamesFunc != nil {
+		return m.StageQualifyingGamesFunc(ctx, eventID, pending, gameList)
+	}
+	return nil
+}
+
+func (m *mockDB) CommitQualifyingWrite(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error {
+	if m.CommitQualifyingWriteFunc != nil {
+		return m.CommitQualifyingWriteFunc(ctx, eventID, pending)
 	}
 	return nil
 }
@@ -317,27 +330,6 @@ func (m *mockDB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUI
 		return m.UpdateGameResultAdvancingFunc(ctx, eventID, game, advances, champion)
 	}
 	return nil
-}
-
-func (m *mockDB) DeleteGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-	if m.DeleteGamesFunc != nil {
-		return m.DeleteGamesFunc(ctx, eventID, epochVersion, gameNos)
-	}
-	return nil
-}
-
-func (m *mockDB) BeginScheduleWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
-	if m.BeginScheduleWriteFunc != nil {
-		return m.BeginScheduleWriteFunc(ctx, eventID, expectedVersion)
-	}
-	return expectedVersion + 1, nil
-}
-
-func (m *mockDB) ReserveGameNumbers(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error) {
-	if m.ReserveGameNumbersFunc != nil {
-		return m.ReserveGameNumbersFunc(ctx, eventID, expectedVersion, lastGameNo)
-	}
-	return expectedVersion + 1, nil
 }
 
 func (m *mockDB) CreateScheduledGame(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {

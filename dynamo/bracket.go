@@ -191,12 +191,15 @@ func (d *DB) ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVers
 		return err
 	}
 	for _, game := range bracket {
+		if game.EventID != eventID {
+			return games.NewInvalidScheduleError("bracket game belongs to a different event", nil)
+		}
 		if err := game.Validate(); err != nil {
 			return err
 		}
 	}
 
-	existing, err := d.queryGamesForEvent(ctx, eventID, true)
+	existing, err := d.queryGamePartition(ctx, gamePK(eventID, games.GamePhasePlayoff, 0), true)
 	if err != nil {
 		return err
 	}
@@ -225,7 +228,7 @@ func (d *DB) ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVers
 				"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
 				"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
 			},
-			UpdateExpression:          aws.String("SET #phase = :playoffs, Version = Version + :one, LastGameNo = :lastGameNo"),
+			UpdateExpression:          aws.String("SET #phase = :playoffs, Version = Version + :one, LastGameNo = :lastGameNo REMOVE PendingQualifyingWrite"),
 			ConditionExpression:       cond.Condition(),
 			ExpressionAttributeNames:  names,
 			ExpressionAttributeValues: values,
