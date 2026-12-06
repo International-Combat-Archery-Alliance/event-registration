@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -161,9 +162,9 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 
 	// Participation changes are event writes: bump the event Version so a
 	// concurrent generate/edit/finalize cannot keep operating on the old
-	// roster snapshot. The condition also re-checks FINALIZED inside the
-	// transaction.
-	eventItem := d.eventScheduleUpdate(participation.EventID, eventScheduleCondition(expectedEventVersion).And(qualifyingUnlockedCondition()), "SET Version = Version + :one", map[string]types.AttributeValue{
+	// roster snapshot. The condition also freezes the roster once the event
+	// reaches PLAYOFFS.
+	eventItem := d.eventScheduleUpdate(participation.EventID, eventRosterCondition(expectedEventVersion), "SET Version = Version + :one", map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -195,7 +196,8 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
 			if cancellationFailed(reasons, 2) {
-				if d.playoffMarkerSet(ctx, participation.EventID) {
+				if phase, ok := d.eventPhase(ctx, participation.EventID); ok &&
+					(phase == events.EventPhasePlayoffs || phase == events.EventPhaseFinalized) {
 					return teams.NewQualifyingLockedError(
 						fmt.Sprintf("Event %q qualifying field is locked once a playoff bracket exists", participation.EventID), err)
 				}
@@ -339,7 +341,7 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 	participationExpr := exprMustBuild(expression.NewBuilder().
 		WithCondition(expression.Name("PK").AttributeExists()))
 
-	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedEventVersion).And(qualifyingUnlockedCondition()), "SET Version = Version + :one", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(eventID, eventRosterCondition(expectedEventVersion), "SET Version = Version + :one", map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -372,7 +374,8 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 					fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err)
 			}
 			if cancellationFailed(reasons, 2) {
-				if d.playoffMarkerSet(ctx, eventID) {
+				if phase, ok := d.eventPhase(ctx, eventID); ok &&
+					(phase == events.EventPhasePlayoffs || phase == events.EventPhaseFinalized) {
 					return teams.NewQualifyingLockedError(
 						fmt.Sprintf("Event %q qualifying field is locked once a playoff bracket exists", eventID), err)
 				}

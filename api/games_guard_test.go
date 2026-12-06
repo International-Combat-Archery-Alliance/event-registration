@@ -22,7 +22,7 @@ func TestGenerateConcurrentScheduleChange(t *testing.T) {
 	format, replace := ROUNDROBIN, true
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, teamIDs), nil
@@ -75,19 +75,19 @@ func TestGenerateFailureDoesNotTakeTheEpochGrant(t *testing.T) {
 	}{
 		{
 			name:           "registration still open",
-			event:          gamesTestEvent(eventID, events.EventStatusInProgress, time.Hour),
+			event:          gamesTestEvent(eventID, events.EventPhaseQualifying, time.Hour),
 			participations: confirmedParticipations(eventID, sixTeams),
 			body:           GenerateRequest{Format: ROUNDROBIN},
 		},
 		{
-			name:           "event not IN_PROGRESS",
-			event:          gamesTestEvent(eventID, events.EventStatusOpened, -time.Hour),
+			name:           "event not QUALIFYING",
+			event:          gamesTestEvent(eventID, events.EventPhaseSetup, -time.Hour),
 			participations: confirmedParticipations(eventID, sixTeams),
 			body:           GenerateRequest{Format: ROUNDROBIN},
 		},
 		{
 			name:  "no CONFIRMED teams",
-			event: gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour),
+			event: gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour),
 			participations: []teams.Participation{{
 				EventID: eventID, TeamID: uuid.New(),
 				Status: teams.ParticipationStatusRegistered, Version: 1,
@@ -96,20 +96,20 @@ func TestGenerateFailureDoesNotTakeTheEpochGrant(t *testing.T) {
 		},
 		{
 			name:           "existing games without replace",
-			event:          gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour),
+			event:          gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour),
 			participations: confirmedParticipations(eventID, sixTeams),
 			existing:       []games.Game{scheduledGame(eventID, 1, 1, 1, a, b)},
 			body:           GenerateRequest{Format: ROUNDROBIN},
 		},
 		{
 			name:           "unknown format",
-			event:          gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour),
+			event:          gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour),
 			participations: confirmedParticipations(eventID, sixTeams),
 			body:           GenerateRequest{Format: "NOPE"},
 		},
 		{
 			name:           "field too small for the format",
-			event:          gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour),
+			event:          gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour),
 			participations: confirmedParticipations(eventID, []uuid.UUID{uuid.New()}),
 			body:           GenerateRequest{Format: ROUNDROBIN},
 		},
@@ -170,7 +170,7 @@ func TestSingleRowScheduleWritesFoldTheGuard(t *testing.T) {
 		separateGuardCalled := new(bool)
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
@@ -258,7 +258,7 @@ func TestDuplicateMintedGameNoIsRejected(t *testing.T) {
 	stored := map[int]games.Game{}
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			event := gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour)
+			event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
 			event.Version = eventVersion
 			event.LastGameNo = lastGameNo
 			return event, nil

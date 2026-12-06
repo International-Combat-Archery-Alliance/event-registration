@@ -163,16 +163,16 @@ type mockDB struct {
 	ListGamesForEventConsistentFunc          func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
 	CreateGamesFunc                          func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error
 	UpdateGameCheckedFunc                    func(ctx context.Context, eventID uuid.UUID, game games.Game) error
-	UpdateGameFormatCheckedFunc              func(ctx context.Context, eventID uuid.UUID, game games.Game) error
+	UpdateGameFormatCheckedFunc              func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	UpdateGameResultAdvancingFunc            func(ctx context.Context, eventID uuid.UUID, game games.Game, advances []games.ResultAdvancement, champion games.ChampionChange) error
 	DeleteGamesFunc                          func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
 	BeginScheduleWriteFunc                   func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
-	BeginPlayoffWriteFunc                    func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
-	AbortPlayoffWriteFunc                    func(ctx context.Context, eventID uuid.UUID) error
 	ReserveGameNumbersFunc                   func(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
 	CreateScheduledGameFunc                  func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	DeleteScheduledGameFunc                  func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	UpdateGameScheduleCheckedFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error
+	ReplaceBracketFunc                       func(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase events.EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
+	GetBracketSnapshotFunc                   func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 }
 
 func (m *mockDB) DeleteExpiredRegistration(ctx context.Context, registration registration.Registration, intent registration.RegistrationIntent, event events.Event) error {
@@ -192,7 +192,10 @@ func (m *mockDB) CreateEvent(ctx context.Context, event events.Event) error {
 }
 
 func (m *mockDB) GetEvent(ctx context.Context, id uuid.UUID) (events.Event, error) {
-	return m.GetEventFunc(ctx, id)
+	if m.GetEventFunc != nil {
+		return m.GetEventFunc(ctx, id)
+	}
+	return events.Event{ID: id, Version: 1, Phase: events.EventPhaseQualifying, TimeZone: time.UTC}, nil
 }
 
 func (m *mockDB) UpdateEvent(ctx context.Context, event events.Event) error {
@@ -255,18 +258,18 @@ func (m *mockDB) ListParticipationsForEvent(ctx context.Context, eventID uuid.UU
 	return nil, nil
 }
 
-func (m *mockDB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error {
-	if m.RemoveParticipationFunc != nil {
-		return m.RemoveParticipationFunc(ctx, eventID, teamID, expectedEventVersion)
-	}
-	return nil
-}
-
 func (m *mockDB) ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 	if m.ListParticipationsForEventConsistentFunc != nil {
 		return m.ListParticipationsForEventConsistentFunc(ctx, eventID)
 	}
 	return m.ListParticipationsForEventFunc(ctx, eventID)
+}
+
+func (m *mockDB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error {
+	if m.RemoveParticipationFunc != nil {
+		return m.RemoveParticipationFunc(ctx, eventID, teamID, expectedEventVersion)
+	}
+	return nil
 }
 
 func (m *mockDB) ListTeams(ctx context.Context, limit int32, cursor *string) (teams.GetTeamsResponse, error) {
@@ -302,9 +305,9 @@ func (m *mockDB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game 
 	return m.UpdateGameCheckedFunc(ctx, eventID, game)
 }
 
-func (m *mockDB) UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, game games.Game) error {
+func (m *mockDB) UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {
 	if m.UpdateGameFormatCheckedFunc != nil {
-		return m.UpdateGameFormatCheckedFunc(ctx, eventID, game)
+		return m.UpdateGameFormatCheckedFunc(ctx, eventID, expectedVersion, game)
 	}
 	return nil
 }
@@ -328,20 +331,6 @@ func (m *mockDB) BeginScheduleWrite(ctx context.Context, eventID uuid.UUID, expe
 		return m.BeginScheduleWriteFunc(ctx, eventID, expectedVersion)
 	}
 	return expectedVersion + 1, nil
-}
-
-func (m *mockDB) BeginPlayoffWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
-	if m.BeginPlayoffWriteFunc != nil {
-		return m.BeginPlayoffWriteFunc(ctx, eventID, expectedVersion)
-	}
-	return expectedVersion + 1, nil
-}
-
-func (m *mockDB) AbortPlayoffWrite(ctx context.Context, eventID uuid.UUID) error {
-	if m.AbortPlayoffWriteFunc != nil {
-		return m.AbortPlayoffWriteFunc(ctx, eventID)
-	}
-	return nil
 }
 
 func (m *mockDB) ReserveGameNumbers(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error) {
@@ -370,4 +359,18 @@ func (m *mockDB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUI
 		return m.UpdateGameScheduleCheckedFunc(ctx, eventID, expectedVersion, stored, updated)
 	}
 	return nil
+}
+
+func (m *mockDB) ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase events.EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error {
+	if m.ReplaceBracketFunc != nil {
+		return m.ReplaceBracketFunc(ctx, eventID, expectedVersion, expectedPhase, snapshot, lastGameNo, bracket)
+	}
+	return nil
+}
+
+func (m *mockDB) GetBracketSnapshot(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error) {
+	if m.GetBracketSnapshotFunc != nil {
+		return m.GetBracketSnapshotFunc(ctx, eventID)
+	}
+	return games.BracketSnapshot{}, false, nil
 }

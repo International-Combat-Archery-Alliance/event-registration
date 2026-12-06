@@ -15,34 +15,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEventStatusRoundTrip(t *testing.T) {
+func TestEventPhaseRoundTrip(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("status persists through create and get", func(t *testing.T) {
+	t.Run("phase persists through create and get", func(t *testing.T) {
 		resetTable(ctx)
 		event := events.Event{
 			ID:                    uuid.New(),
-			Name:                  "Status Event",
+			Name:                  "Phase Event",
 			TimeZone:              time.UTC,
 			StartTime:             time.Now().UTC().Truncate(time.Second),
 			EndTime:               time.Now().Add(time.Hour).UTC().Truncate(time.Second),
 			RegistrationCloseTime: time.Now().UTC().Truncate(time.Second),
 			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_INDIVIDUAL, Price: money.New(1000, "USD")}},
 			Version:               1,
-			Status:                events.EventStatusInProgress,
+			Phase:                 events.EventPhaseQualifying,
 		}
 		require.NoError(t, db.CreateEvent(ctx, event))
 
 		got, err := db.GetEvent(ctx, event.ID)
 		require.NoError(t, err)
-		assert.Equal(t, events.EventStatusInProgress, got.Status)
+		assert.Equal(t, events.EventPhaseQualifying, got.Phase)
 	})
 
-	t.Run("empty status defaults to OPENED on write and read", func(t *testing.T) {
+	t.Run("empty phase defaults to SETUP on write and read", func(t *testing.T) {
 		resetTable(ctx)
 		event := events.Event{
 			ID:                    uuid.New(),
-			Name:                  "Default Status Event",
+			Name:                  "Default Phase Event",
 			TimeZone:              time.UTC,
 			StartTime:             time.Now().UTC().Truncate(time.Second),
 			EndTime:               time.Now().Add(time.Hour).UTC().Truncate(time.Second),
@@ -54,13 +54,13 @@ func TestEventStatusRoundTrip(t *testing.T) {
 
 		got, err := db.GetEvent(ctx, event.ID)
 		require.NoError(t, err)
-		assert.Equal(t, events.EventStatusOpened, got.Status)
+		assert.Equal(t, events.EventPhaseSetup, got.Phase)
 	})
 
-	t.Run("pre-status row without attribute reads as OPENED", func(t *testing.T) {
+	t.Run("pre-phase row without attribute reads as SETUP", func(t *testing.T) {
 		resetTable(ctx)
 		id := uuid.New()
-		// Write a legacy item with no Status attribute at all.
+		// Write a legacy item with no Phase attribute at all.
 		legacy := map[string]any{
 			"PK":                    eventPK(id),
 			"SK":                    eventSK(id),
@@ -86,31 +86,31 @@ func TestEventStatusRoundTrip(t *testing.T) {
 
 		got, err := db.GetEvent(ctx, id)
 		require.NoError(t, err)
-		assert.Equal(t, events.EventStatusOpened, got.Status)
+		assert.Equal(t, events.EventPhaseSetup, got.Phase)
 	})
 
-	t.Run("status persists through update", func(t *testing.T) {
+	t.Run("phase persists through update", func(t *testing.T) {
 		resetTable(ctx)
 		event := events.Event{
 			ID:                    uuid.New(),
-			Name:                  "Update Status Event",
+			Name:                  "Update Phase Event",
 			TimeZone:              time.UTC,
 			StartTime:             time.Now().UTC().Truncate(time.Second),
 			EndTime:               time.Now().Add(time.Hour).UTC().Truncate(time.Second),
 			RegistrationCloseTime: time.Now().UTC().Truncate(time.Second),
 			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_INDIVIDUAL, Price: money.New(1000, "USD")}},
 			Version:               1,
-			Status:                events.EventStatusOpened,
+			Phase:                 events.EventPhaseSetup,
 		}
 		require.NoError(t, db.CreateEvent(ctx, event))
 
-		event.Status = events.EventStatusFinalized
+		event.Phase = events.EventPhaseFinalized
 		event.Version++
 		require.NoError(t, db.UpdateEvent(ctx, event))
 
 		got, err := db.GetEvent(ctx, event.ID)
 		require.NoError(t, err)
-		assert.Equal(t, events.EventStatusFinalized, got.Status)
+		assert.Equal(t, events.EventPhaseFinalized, got.Phase)
 		assert.Equal(t, 2, got.Version)
 	})
 }

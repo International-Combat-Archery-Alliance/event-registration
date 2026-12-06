@@ -90,12 +90,17 @@ func (a *API) PostEventsV1(ctx context.Context, request PostEventsV1RequestObjec
 		NumTotalPlayers:    0,
 	}
 	if request.Body.Status == nil {
-		// Status is optional in the spec; default server-side to OPENED (RFC-0002 §3).
-		defaultStatus := EventStatusOPENED
+		// Status is optional in the spec; default server-side to SETUP.
+		defaultStatus := EventStatusSETUP
 		request.Body.Status = &defaultStatus
 	}
-	// Note: an explicit non-OPENED status on create is allowed (e.g. backfill
-	// recreating a past event as IN_PROGRESS/FINALIZED, then PATCH-forward).
+	if *request.Body.Status == EventStatusPLAYOFFS {
+		return PostEventsV1400JSONResponse{
+			Code:    InvalidBody,
+			Message: "An event cannot be created in PLAYOFFS; generate a bracket instead",
+		}, nil
+	}
+	// Note: an explicit non-SETUP status on create is allowed for backfill.
 	// Unknown values are rejected by apiEventToEvent below with a 400.
 	// request.Body is guaranteed to be non-nil from openapi doc
 	event, err := a.apiEventToEvent(*request.Body)
@@ -216,10 +221,10 @@ func (a *API) PatchEventsV1Id(ctx context.Context, request PatchEventsV1IdReques
 					Code:    NotFound,
 					Message: "Event not found",
 				}, nil
-			case events.REASON_INVALID_EVENT_STATUS, events.REASON_INVALID_STATUS_TRANSITION:
+			case events.REASON_INVALID_EVENT_PHASE, events.REASON_INVALID_PHASE_TRANSITION:
 				return PatchEventsV1Id400JSONResponse{
 					Code:    InvalidBody,
-					Message: "Invalid event status transition",
+					Message: "Invalid event phase transition",
 				}, nil
 			case events.REASON_FINALIZE_PRECONDITION:
 				return PatchEventsV1Id409JSONResponse{
@@ -267,7 +272,7 @@ func eventToApiEvent(event events.Event) (Event, error) {
 		regOptions = append(regOptions, convT)
 	}
 
-	apiStatus, err := eventStatusToApiStatus(event.Status.NormalizeDefault())
+	apiStatus, err := eventStatusToApiStatus(event.Phase.NormalizeDefault())
 	if err != nil {
 		return Event{}, err
 	}
@@ -326,11 +331,11 @@ func (a *API) apiEventToEvent(event Event) (events.Event, error) {
 	}
 
 	// Status is optional in the spec; empty means "preserve existing" on
-	// update and "default to OPENED" on create (UpdateEvent handles both).
-	var status events.EventStatus
+	// update and "default to SETUP" on create (UpdateEvent handles both).
+	var phase events.EventPhase
 	if event.Status != nil {
 		var err error
-		status, err = apiStatusToEventStatus(*event.Status)
+		phase, err = apiStatusToEventPhase(*event.Status)
 		if err != nil {
 			return events.Event{}, err
 		}
@@ -370,7 +375,7 @@ func (a *API) apiEventToEvent(event Event) (events.Event, error) {
 		RulesDocLink:     event.RulesDocLink,
 		ImageName:        event.ImageName,
 		Media:            media,
-		Status:           status,
+		Phase:            phase,
 		Tiebreakers:      tiebreakers,
 		PlayoffFieldSize: event.PlayoffFieldSize,
 	}, nil
@@ -405,29 +410,33 @@ func apiTiebreakersToDomain(values *[]Tiebreaker) (games.TiebreakOrder, error) {
 	return out, nil
 }
 
-func eventStatusToApiStatus(s events.EventStatus) (EventStatus, error) {
-	switch s {
-	case events.EventStatusOpened:
-		return EventStatusOPENED, nil
-	case events.EventStatusInProgress:
-		return EventStatusINPROGRESS, nil
-	case events.EventStatusFinalized:
+func eventStatusToApiStatus(p events.EventPhase) (EventStatus, error) {
+	switch p {
+	case events.EventPhaseSetup:
+		return EventStatusSETUP, nil
+	case events.EventPhaseQualifying:
+		return EventStatusQUALIFYING, nil
+	case events.EventPhasePlayoffs:
+		return EventStatusPLAYOFFS, nil
+	case events.EventPhaseFinalized:
 		return EventStatusFINALIZED, nil
 	default:
-		return EventStatus(""), fmt.Errorf("unknown event status: %q", string(s))
+		return EventStatus(""), fmt.Errorf("unknown event phase: %q", string(p))
 	}
 }
 
-func apiStatusToEventStatus(s EventStatus) (events.EventStatus, error) {
+func apiStatusToEventPhase(s EventStatus) (events.EventPhase, error) {
 	switch s {
-	case EventStatusOPENED:
-		return events.EventStatusOpened, nil
-	case EventStatusINPROGRESS:
-		return events.EventStatusInProgress, nil
+	case EventStatusSETUP:
+		return events.EventPhaseSetup, nil
+	case EventStatusQUALIFYING:
+		return events.EventPhaseQualifying, nil
+	case EventStatusPLAYOFFS:
+		return events.EventPhasePlayoffs, nil
 	case EventStatusFINALIZED:
-		return events.EventStatusFinalized, nil
+		return events.EventPhaseFinalized, nil
 	default:
-		return events.EventStatus(""), fmt.Errorf("unknown event status: %q", string(s))
+		return events.EventPhase(""), fmt.Errorf("unknown event phase: %q", string(s))
 	}
 }
 

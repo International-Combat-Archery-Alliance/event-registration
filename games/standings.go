@@ -73,8 +73,9 @@ type TeamRecord struct {
 }
 
 // SortTeamRecords orders records by the given comparator, defaulting to the
-// D34 order when order is empty. Names fall back to the team ID string when
-// unknown so sorting never crashes on a missing directory entry.
+// D34 order when order is empty. A NAME comparison uses the supplied TeamName;
+// the final deterministic tiebreak is the team ID, never a UUID stand-in for a
+// missing name.
 func SortTeamRecords(records []TeamRecord, order TiebreakOrder) {
 	tb := resolveTiebreakOrder(order)
 	sort.SliceStable(records, func(i, j int) bool {
@@ -110,11 +111,10 @@ func lessRecord(a, b TeamRecord, order TiebreakOrder) bool {
 	return a.TeamID.String() < b.TeamID.String()
 }
 
+// displayName returns the stored name. UUID fallback belongs to display
+// adapters only: a competitive NAME tiebreak must never compare by UUID.
 func displayName(r TeamRecord) string {
-	if r.TeamName != "" {
-		return r.TeamName
-	}
-	return r.TeamID.String()
+	return r.TeamName
 }
 
 // StandingTeam is one participant fed to standings derivation: identity plus
@@ -226,7 +226,10 @@ func ComputeStandings(games []Game, participants []StandingTeam, names map[strin
 			return !standings[i].DNS
 		}
 		if standings[i].DNS {
-			return displayName(standings[i].TeamRecord) < displayName(standings[j].TeamRecord)
+			if displayName(standings[i].TeamRecord) != displayName(standings[j].TeamRecord) {
+				return displayName(standings[i].TeamRecord) < displayName(standings[j].TeamRecord)
+			}
+			return standings[i].TeamID.String() < standings[j].TeamID.String()
 		}
 		return lessRecord(standings[i].TeamRecord, standings[j].TeamRecord, tb)
 	})
@@ -269,11 +272,11 @@ func ComputeRankedQualifying(allGames []Game, participants []StandingTeam, names
 
 // ComputeProjectedSeeds returns the current projected playoff field: the
 // ranked qualifying teams that have played at least one resolved qualifying
-// game, truncated to fieldSize. It returns nil until a valid fieldSize is
-// configured and enough teams have played; a partial field would change shape
-// on every result.
-func ComputeProjectedSeeds(allGames []Game, participants []StandingTeam, names map[string]string, order TiebreakOrder, fieldSize *int) ([]uuid.UUID, error) {
-	if fieldSize == nil || *fieldSize < MinPlayoffTeams || *fieldSize > MaxPlayoffTeams {
+// game, truncated to fieldSize. It returns nil until enough teams have played;
+// a partial field would change shape on every result. fieldSize is the
+// event's configured size and must already be set.
+func ComputeProjectedSeeds(allGames []Game, participants []StandingTeam, names map[string]string, order TiebreakOrder, fieldSize int) ([]uuid.UUID, error) {
+	if fieldSize < MinPlayoffTeams || fieldSize > MaxPlayoffTeams {
 		return nil, nil
 	}
 	if err := order.Validate(); err != nil {
@@ -281,10 +284,10 @@ func ComputeProjectedSeeds(allGames []Game, participants []StandingTeam, names m
 	}
 
 	ranked := ComputeRankedQualifying(allGames, participants, names, order)
-	if len(ranked) < *fieldSize {
+	if len(ranked) < fieldSize {
 		return nil, nil
 	}
-	seeds := make([]uuid.UUID, *fieldSize)
+	seeds := make([]uuid.UUID, fieldSize)
 	for i := range seeds {
 		seeds[i] = ranked[i].TeamID
 	}

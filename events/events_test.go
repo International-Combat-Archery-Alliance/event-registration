@@ -15,11 +15,13 @@ import (
 )
 
 type mockRepository struct {
-	GetEventFunc          func(ctx context.Context, id uuid.UUID) (Event, error)
-	GetEventsFunc         func(ctx context.Context, limit int32, cursor *string) (GetEventsResponse, error)
-	CreateEventFunc       func(ctx context.Context, event Event) error
-	UpdateEventFunc       func(ctx context.Context, event Event) error
-	ListGamesForEventFunc func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
+	GetEventFunc           func(ctx context.Context, id uuid.UUID) (Event, error)
+	GetEventsFunc          func(ctx context.Context, limit int32, cursor *string) (GetEventsResponse, error)
+	CreateEventFunc        func(ctx context.Context, event Event) error
+	UpdateEventFunc        func(ctx context.Context, event Event) error
+	ListGamesForEventFunc  func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
+	ReplaceBracketFunc     func(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
+	GetBracketSnapshotFunc func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 }
 
 func (m *mockRepository) GetEvent(ctx context.Context, id uuid.UUID) (Event, error) {
@@ -43,6 +45,20 @@ func (m *mockRepository) ListGamesForEvent(ctx context.Context, eventID uuid.UUI
 		return m.ListGamesForEventFunc(ctx, eventID)
 	}
 	return nil, nil
+}
+
+func (m *mockRepository) ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error {
+	if m.ReplaceBracketFunc != nil {
+		return m.ReplaceBracketFunc(ctx, eventID, expectedVersion, expectedPhase, snapshot, lastGameNo, bracket)
+	}
+	return nil
+}
+
+func (m *mockRepository) GetBracketSnapshot(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error) {
+	if m.GetBracketSnapshotFunc != nil {
+		return m.GetBracketSnapshotFunc(ctx, eventID)
+	}
+	return games.BracketSnapshot{}, false, nil
 }
 
 func TestUpdateEvent(t *testing.T) {
@@ -258,12 +274,14 @@ func TestUpdateEvent(t *testing.T) {
 		assert.Equal(t, 60, capturedEvent.NumTotalPlayers)
 	})
 
-	t.Run("playoff generation marker is server state", func(t *testing.T) {
+	t.Run("bracket phase is server state and locks competitive inputs", func(t *testing.T) {
+		fieldSize := 8
 		existingEvent := Event{
-			ID:                eventID,
-			Version:           1,
-			Name:              "Original Event",
-			PlayoffGeneration: 3,
+			ID:               eventID,
+			Version:          1,
+			Name:             "Original Event",
+			Phase:            EventPhasePlayoffs,
+			PlayoffFieldSize: &fieldSize,
 		}
 
 		var capturedEvent Event
@@ -277,13 +295,17 @@ func TestUpdateEvent(t *testing.T) {
 			},
 		}
 
-		// A PATCH body cannot clear the marker: once a bracket was generated
-		// the qualifying field stays locked forever.
-		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "Updated Event"})
-
+		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "Updated Event", PlayoffFieldSize: &fieldSize})
 		assert.NoError(t, err)
-		assert.Equal(t, 3, result.PlayoffGeneration)
-		assert.Equal(t, 3, capturedEvent.PlayoffGeneration)
+		assert.Equal(t, EventPhasePlayoffs, result.Phase)
+		assert.Equal(t, EventPhasePlayoffs, capturedEvent.Phase)
+
+		other := 4
+		_, err = UpdateEvent(context.Background(), repo, eventID, Event{Name: "Updated Event", PlayoffFieldSize: &other})
+		assert.Error(t, err)
+		var eventErr *Error
+		assert.ErrorAs(t, err, &eventErr)
+		assert.Equal(t, REASON_FINALIZE_PRECONDITION, eventErr.Reason)
 	})
 
 	t.Run("champion is server state", func(t *testing.T) {

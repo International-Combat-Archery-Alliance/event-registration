@@ -147,7 +147,17 @@ func (a *API) GetEventsV1EventIdStandings(ctx context.Context, request GetEvents
 		}, nil
 	}
 
-	names := a.teamNames(ctx, participantIDs)
+	names, err := a.strictTeamNames(ctx, participantIDs)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to read competitive team names for standings", "error", err)
+
+		return GetEventsV1EventIdStandings500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to get standings",
+		}, nil
+	}
 	derived := games.ComputeStandings(stored, standingTeams, names, order)
 	resp := make([]Standing, 0, len(derived))
 	for _, s := range derived {
@@ -209,10 +219,22 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 			Message: "Registration is still open",
 		}, nil
 	}
-	if event.Status.NormalizeDefault() != events.EventStatusInProgress {
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
 		return PostEventsV1EventIdGamesGenerate409JSONResponse{
 			Code:    Conflict,
-			Message: "Event must be IN_PROGRESS to generate",
+			Message: "Event is FINALIZED; schedule locked",
+		}, nil
+	}
+	if event.Phase.NormalizeDefault() == events.EventPhasePlayoffs {
+		return PostEventsV1EventIdGamesGenerate409JSONResponse{
+			Code:    Conflict,
+			Message: playoffLockedText,
+		}, nil
+	}
+	if event.Phase.NormalizeDefault() != events.EventPhaseQualifying {
+		return PostEventsV1EventIdGamesGenerate409JSONResponse{
+			Code:    Conflict,
+			Message: "Event must be QUALIFYING to generate",
 		}, nil
 	}
 
@@ -257,19 +279,10 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 			Message: "Failed to generate schedule",
 		}, nil
 	}
-	// Regenerating the qualifying schedule would corrupt the seeds the
-	// playoff bracket was derived from, so a bracket freezes it entirely.
-	if containsPlayoffGame(existing) {
-		return PostEventsV1EventIdGamesGenerate409JSONResponse{
-			Code:    Conflict,
-			Message: playoffLockedText,
-		}, nil
-	}
-
 	// Build (and therefore validate) the whole replacement schedule before
 	// touching storage: a generator failure can never leave a half-deleted
 	// schedule behind.
-	schedule, err := a.buildSchedule(ctx, event.ID, *request.Body, existing, confirmed, nextGameNo(event.LastGameNo, existing), order)
+	schedule, err := a.buildSchedule(ctx, event.ID, *request.Body, existing, confirmed, nextGameNo(event.LastGameNo), order)
 	if err != nil {
 		return a.generateErrorResponse(span, logger, err), nil
 	}
@@ -369,7 +382,10 @@ func (a *API) buildSchedule(ctx context.Context, eventID uuid.UUID, body Generat
 		if body.Mirror != nil && *body.Mirror {
 			return generatedSchedule{}, errMirrorAppliesToRoundRobinOnly
 		}
-		names := a.teamNames(ctx, confirmed)
+		names, err := a.strictTeamNames(ctx, confirmed)
+		if err != nil {
+			return generatedSchedule{}, err
+		}
 		return buildSwiss(ctx, eventID, body, existing, confirmed, names, next, order)
 	default:
 		return generatedSchedule{}, errUnknownFormat
@@ -544,18 +560,10 @@ func replaceRequested(body GenerateRequest) bool {
 	return body.Replace != nil && *body.Replace
 }
 
-// nextGameNo is the next game number to mint: one past both the event's
-// LastGameNo high-water mark and any existing row (older rows predate the
-// counter, so the max protects a legacy event). A deleted number is never
-// reused because LastGameNo never moves backwards.
-func nextGameNo(lastGameNo int, existing []games.Game) int {
-	next := lastGameNo + 1
-	for _, g := range existing {
-		if g.GameNo >= next {
-			next = g.GameNo + 1
-		}
-	}
-	return next
+// nextGameNo is the next game number to mint: one past the event's LastGameNo
+// high-water mark. Mints are exact because LastGameNo never moves backwards.
+func nextGameNo(lastGameNo int) int {
+	return lastGameNo + 1
 }
 
 func mintGameNos(generated []games.Game, next int) ([]games.Game, error) {
@@ -716,10 +724,23 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 			Message: "Event not found",
 		}, nil
 	}
-	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
 		return PostEventsV1EventIdGames409JSONResponse{
 			Code:    Conflict,
 			Message: "Event is FINALIZED; schedule locked",
+		}, nil
+	}
+	switch event.Phase.NormalizeDefault() {
+	case events.EventPhaseQualifying:
+	case events.EventPhasePlayoffs:
+		return PostEventsV1EventIdGames409JSONResponse{
+			Code:    Conflict,
+			Message: playoffLockedText,
+		}, nil
+	default:
+		return PostEventsV1EventIdGames409JSONResponse{
+			Code:    Conflict,
+			Message: "Event must be QUALIFYING to add games",
 		}, nil
 	}
 
@@ -727,19 +748,11 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 	if err != nil {
 		return a.createGameErrorResponse(span, logger, err), nil
 	}
-	// Creations are always QUALIFYING: once a playoff bracket exists the
-	// qualifying field is frozen because new rows would change the seeds.
-	if containsPlayoffGame(existing) {
-		return PostEventsV1EventIdGames409JSONResponse{
-			Code:    Conflict,
-			Message: playoffLockedText,
-		}, nil
-	}
 
 	game := games.Game{
 		ID:          uuid.New(),
 		EventID:     event.ID,
-		GameNo:      nextGameNo(event.LastGameNo, existing),
+		GameNo:      nextGameNo(event.LastGameNo),
 		Phase:       games.GamePhaseQualifying,
 		Round:       request.Body.Round,
 		Seq:         request.Body.Seq,
@@ -759,7 +772,7 @@ func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1
 	}
 	// The slot check is a fast refusal; the transaction below is the
 	// authority. CreateScheduledGame folds the schedule guard (event Version
-	// CAS + FINALIZED barrier + LastGameNo mint) and the conditional put into
+	// CAS + QUALIFYING phase + LastGameNo mint) and the conditional put into
 	// one transaction, so a writer that read the same version cannot also
 	// mint this gameNo.
 	if positionTaken(existing, game.Phase, game.Round, game.Seq) {
@@ -821,7 +834,7 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 			Message: "Event not found",
 		}, nil
 	}
-	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
 		return PutEventsV1EventIdGamesGameNo409JSONResponse{
 			Code:    Conflict,
 			Message: "Event is FINALIZED; schedule locked",
@@ -833,20 +846,29 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 		return a.scheduleEditErrorResponse(span, logger, err), nil
 	}
 	if stored.Phase == games.GamePhaseQualifying {
-		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
-		if err != nil {
-			return a.scheduleEditErrorResponse(span, logger, err), nil
-		}
-		if locked {
+		switch event.Phase.NormalizeDefault() {
+		case events.EventPhaseQualifying:
+		case events.EventPhasePlayoffs:
 			return PutEventsV1EventIdGamesGameNo409JSONResponse{
 				Code:    Conflict,
 				Message: playoffLockedText,
 			}, nil
+		default:
+			return PutEventsV1EventIdGamesGameNo409JSONResponse{
+				Code:    Conflict,
+				Message: "Event must be QUALIFYING to edit qualifying games",
+			}, nil
 		}
 	}
+	if stored.Phase == games.GamePhasePlayoff && event.Phase.NormalizeDefault() != events.EventPhasePlayoffs {
+		return PutEventsV1EventIdGamesGameNo409JSONResponse{
+			Code:    Conflict,
+			Message: "Event must be PLAYOFFS to edit bracket games",
+		}, nil
+	}
 	// Bracket position is graph identity, not schedule metadata: moving a
-	// playoff row would break feeder links. Side overrides, start time, and
-	// notes remain editable.
+	// playoff row would break feeder links. Start time, notes, and match
+	// format remain editable; playoff sides are server-owned.
 	if stored.Phase == games.GamePhasePlayoff &&
 		(request.Body.Round != stored.Round || request.Body.Seq != stored.Seq) {
 		return PutEventsV1EventIdGamesGameNo409JSONResponse{
@@ -858,6 +880,13 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 		return PutEventsV1EventIdGamesGameNo409JSONResponse{
 			Code:    Conflict,
 			Message: "Only SCHEDULED games can be edited",
+		}, nil
+	}
+	if stored.Phase == games.GamePhasePlayoff &&
+		(!sideInputMatches(stored.SideA, request.Body.SideA) || !sideInputMatches(stored.SideB, request.Body.SideB)) {
+		return PutEventsV1EventIdGamesGameNo409JSONResponse{
+			Code:    Conflict,
+			Message: "Playoff sides are server-owned; only schedule metadata can be edited",
 		}, nil
 	}
 	if request.Body.Version != stored.Version {
@@ -877,8 +906,10 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 			Message: domainErrorMessage(err),
 		}, nil
 	}
-	if err := a.requireConfirmedSides(ctx, event.ID, updated.SideA, updated.SideB); err != nil {
-		return a.scheduleEditErrorResponse(span, logger, err), nil
+	if stored.Phase == games.GamePhaseQualifying {
+		if err := a.requireConfirmedSides(ctx, event.ID, updated.SideA, updated.SideB); err != nil {
+			return a.scheduleEditErrorResponse(span, logger, err), nil
+		}
 	}
 
 	// The edit folds the schedule guard and the row rewrite (including a key
@@ -944,7 +975,7 @@ func (a *API) DeleteEventsV1EventIdGamesGameNo(ctx context.Context, request Dele
 			Message: "Event not found",
 		}, nil
 	}
-	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
 		return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
 			Code:    Conflict,
 			Message: "Event is FINALIZED; schedule locked",
@@ -964,14 +995,17 @@ func (a *API) DeleteEventsV1EventIdGamesGameNo(ctx context.Context, request Dele
 		}, nil
 	}
 	if stored.Phase == games.GamePhaseQualifying {
-		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
-		if err != nil {
-			return a.deleteGameErrorResponse(span, logger, err), nil
-		}
-		if locked {
+		switch event.Phase.NormalizeDefault() {
+		case events.EventPhaseQualifying:
+		case events.EventPhasePlayoffs:
 			return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
 				Code:    Conflict,
 				Message: playoffLockedText,
+			}, nil
+		default:
+			return DeleteEventsV1EventIdGamesGameNo409JSONResponse{
+				Code:    Conflict,
+				Message: "Event must be QUALIFYING to delete qualifying games",
 			}, nil
 		}
 	}
@@ -1022,7 +1056,7 @@ func (a *API) PutEventsV1EventIdGamesGameNoFormat(ctx context.Context, request P
 			Message: "Event not found",
 		}, nil
 	}
-	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
 		return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{
 			Code:    Conflict,
 			Message: "Event is FINALIZED; match format locked",
@@ -1045,6 +1079,27 @@ func (a *API) PutEventsV1EventIdGamesGameNoFormat(ctx context.Context, request P
 			Message: "Version conflict; refetch and retry",
 		}, nil
 	}
+	if stored.Phase == games.GamePhaseQualifying {
+		switch event.Phase.NormalizeDefault() {
+		case events.EventPhaseQualifying:
+		case events.EventPhasePlayoffs:
+			return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{
+				Code:    Conflict,
+				Message: playoffLockedText,
+			}, nil
+		default:
+			return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{
+				Code:    Conflict,
+				Message: "Event must be QUALIFYING to edit qualifying games",
+			}, nil
+		}
+	}
+	if stored.Phase == games.GamePhasePlayoff && event.Phase.NormalizeDefault() != events.EventPhasePlayoffs {
+		return PutEventsV1EventIdGamesGameNoFormat409JSONResponse{
+			Code:    Conflict,
+			Message: "Event must be PLAYOFFS to edit bracket games",
+		}, nil
+	}
 
 	updated := stored
 	updated.MatchFormat = matchFormatFromApi(request.Body.MatchFormat)
@@ -1056,7 +1111,7 @@ func (a *API) PutEventsV1EventIdGamesGameNoFormat(ctx context.Context, request P
 		}, nil
 	}
 
-	if err := a.db.UpdateGameFormatChecked(ctx, request.EventId, updated); err != nil {
+	if err := a.db.UpdateGameFormatChecked(ctx, request.EventId, event.Version, updated); err != nil {
 		return a.gameFormatErrorResponse(span, logger, err), nil
 	}
 
@@ -1098,6 +1153,23 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
+	event, found, err := a.loadEvent(ctx, request.EventId)
+	if err != nil {
+		return a.resultErrorResponse(span, logger, err), nil
+	}
+	if !found {
+		return PutEventsV1EventIdGamesGameNoResult404JSONResponse{
+			Code:    NotFound,
+			Message: "Event not found",
+		}, nil
+	}
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
+		return PutEventsV1EventIdGamesGameNoResult409JSONResponse{
+			Code:    Conflict,
+			Message: "Event is FINALIZED; results locked",
+		}, nil
+	}
+
 	stored, err := a.db.GetGameByNumber(ctx, request.EventId, request.GameNo)
 	if err != nil {
 		return a.resultErrorResponse(span, logger, err), nil
@@ -1109,16 +1181,25 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 		}, nil
 	}
 	if stored.Phase == games.GamePhaseQualifying {
-		locked, err := a.hasPlayoffBracket(ctx, request.EventId)
-		if err != nil {
-			return a.resultErrorResponse(span, logger, err), nil
-		}
-		if locked {
+		switch event.Phase.NormalizeDefault() {
+		case events.EventPhaseQualifying:
+		case events.EventPhasePlayoffs:
 			return PutEventsV1EventIdGamesGameNoResult409JSONResponse{
 				Code:    Conflict,
 				Message: playoffLockedText,
 			}, nil
+		default:
+			return PutEventsV1EventIdGamesGameNoResult409JSONResponse{
+				Code:    Conflict,
+				Message: "Event must be QUALIFYING to record qualifying results",
+			}, nil
 		}
+	}
+	if stored.Phase == games.GamePhasePlayoff && event.Phase.NormalizeDefault() != events.EventPhasePlayoffs {
+		return PutEventsV1EventIdGamesGameNoResult409JSONResponse{
+			Code:    Conflict,
+			Message: "Event must be PLAYOFFS to record playoff results",
+		}, nil
 	}
 
 	updated, err := applyGameResult(stored, *request.Body)
@@ -1133,7 +1214,7 @@ func (a *API) PutEventsV1EventIdGamesGameNoResult(ctx context.Context, request P
 	}
 
 	if updated.Phase == games.GamePhasePlayoff {
-		advances, champion, err := a.playoffAdvancements(ctx, updated)
+		advances, champion, err := a.playoffResultPlan(ctx, stored, updated)
 		if err != nil {
 			return a.resultErrorResponse(span, logger, err), nil
 		}
@@ -1202,6 +1283,8 @@ func gameErrorStatusWithSlotMessage(err error, slotOccupiedMessage string) (int,
 		case games.REASON_QUALIFYING_LOCKED:
 			return http.StatusConflict, playoffLockedText
 		case games.REASON_PLAYOFF_FIELD_UNAVAILABLE:
+			return http.StatusConflict, gameErr.Message
+		case games.REASON_RESULT_LOCKED:
 			return http.StatusConflict, gameErr.Message
 		case games.REASON_VERSION_CONFLICT:
 			return http.StatusConflict, "Concurrent schedule change; refetch and retry"
@@ -1282,8 +1365,10 @@ func applyGameSchedule(stored games.Game, body GameScheduleRequest) (games.Game,
 	updated := stored
 	updated.Round = body.Round
 	updated.Seq = body.Seq
-	updated.SideA = applySideInput(stored.SideA, body.SideA)
-	updated.SideB = applySideInput(stored.SideB, body.SideB)
+	if stored.Phase == games.GamePhaseQualifying {
+		updated.SideA = applySideInput(stored.SideA, body.SideA)
+		updated.SideB = applySideInput(stored.SideB, body.SideB)
+	}
 	updated.StartTime = body.StartTime
 	updated.Notes = body.Notes
 	updated.MatchFormat = matchFormatFromApi(body.MatchFormat)
@@ -1293,6 +1378,10 @@ func applyGameSchedule(stored games.Game, body GameScheduleRequest) (games.Game,
 		return games.Game{}, err
 	}
 	return updated, nil
+}
+
+func sideInputMatches(stored games.Side, in GameSideInput) bool {
+	return sameTeamID(stored.TeamID, in.TeamId) && !(stored.IsBye && in.TeamId != nil)
 }
 
 func sideFromInput(in GameSideInput) games.Side {
@@ -1403,6 +1492,27 @@ func (a *API) teamNames(ctx context.Context, ids []uuid.UUID) map[string]string 
 		names[id.String()] = team.Name
 	}
 	return names
+}
+
+// strictTeamNames is the competitive read: every requested team must resolve
+// to a name. Seed, placement, and standings derivation use it so a UUID can
+// never stand in for a NAME tiebreak input.
+func (a *API) strictTeamNames(ctx context.Context, ids []uuid.UUID) (map[string]string, error) {
+	names := make(map[string]string, len(ids))
+	for _, id := range ids {
+		if _, ok := names[id.String()]; ok {
+			continue
+		}
+		team, err := a.db.GetTeam(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("competitive team name for %s is unavailable: %w", id, err)
+		}
+		if team.Name == "" {
+			return nil, fmt.Errorf("competitive team name for %s is empty", id)
+		}
+		names[id.String()] = team.Name
+	}
+	return names, nil
 }
 
 func teamIDsInGames(stored []games.Game) []uuid.UUID {
@@ -1553,9 +1663,9 @@ func forfeitSlotToApi(slot *games.GameSlot) *GameForfeitSide {
 func gamePhaseToApiPhase(p games.GamePhase) (GamePhase, error) {
 	switch p {
 	case games.GamePhaseQualifying:
-		return QUALIFYING, nil
+		return GamePhaseQUALIFYING, nil
 	case games.GamePhasePlayoff:
-		return PLAYOFF, nil
+		return GamePhasePLAYOFF, nil
 	default:
 		return GamePhase(""), fmt.Errorf("unknown game phase: %q", string(p))
 	}

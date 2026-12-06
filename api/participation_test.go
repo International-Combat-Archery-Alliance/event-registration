@@ -24,7 +24,7 @@ func seedEvent(id uuid.UUID) events.Event {
 		EndTime:               time.Now().Add(time.Hour),
 		RegistrationCloseTime: time.Now(),
 		RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
-		Status:                events.EventStatusOpened,
+		Phase:                 events.EventPhaseSetup,
 	}
 }
 
@@ -152,7 +152,7 @@ func TestSeedParticipation(t *testing.T) {
 func TestSeedIntoFinalizedRefused(t *testing.T) {
 	eventID, teamID := uuid.New(), uuid.New()
 	event := seedEvent(eventID)
-	event.Status = events.EventStatusFinalized
+	event.Phase = events.EventPhaseFinalized
 	team := seedTeam(teamID)
 	var writes int
 	mock := &mockDB{
@@ -286,7 +286,7 @@ func TestDeleteEventTeam(t *testing.T) {
 
 	t.Run("refuses a FINALIZED event", func(t *testing.T) {
 		event := seedEvent(eventID)
-		event.Status = events.EventStatusFinalized
+		event.Phase = events.EventPhaseFinalized
 		var removed bool
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {

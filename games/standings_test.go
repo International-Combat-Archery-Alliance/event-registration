@@ -90,7 +90,7 @@ func TestComputeProjectedSeeds(t *testing.T) {
 		field := 3
 		seeds, err := ComputeProjectedSeeds(
 			[]Game{completedGame(eventID, a, b, 10, 5, GamePhaseQualifying)},
-			confirmedParticipants(ids), names, nil, &field)
+			confirmedParticipants(ids), names, nil, field)
 		require.NoError(t, err)
 		assert.Nil(t, seeds, "two played teams cannot fill a three-team field")
 	})
@@ -102,7 +102,7 @@ func TestComputeProjectedSeeds(t *testing.T) {
 				completedGame(eventID, a, b, 10, 5, GamePhaseQualifying),
 				completedGame(eventID, c, d, 8, 3, GamePhaseQualifying),
 			},
-			confirmedParticipants(ids), names, nil, &field)
+			confirmedParticipants(ids), names, nil, field)
 		require.NoError(t, err)
 		require.Len(t, seeds, 4)
 		assert.Equal(t, a, seeds[0])
@@ -112,14 +112,14 @@ func TestComputeProjectedSeeds(t *testing.T) {
 
 	t.Run("requires a valid configured field size", func(t *testing.T) {
 		field := MinPlayoffTeams - 1
-		seeds, err := ComputeProjectedSeeds(nil, confirmedParticipants(ids), names, nil, &field)
+		seeds, err := ComputeProjectedSeeds(nil, confirmedParticipants(ids), names, nil, field)
 		require.NoError(t, err)
 		assert.Nil(t, seeds)
 	})
 
 	t.Run("rejects an invalid tiebreak order", func(t *testing.T) {
 		field := 3
-		_, err := ComputeProjectedSeeds(nil, confirmedParticipants(ids), names, TiebreakOrder{"BOGUS"}, &field)
+		_, err := ComputeProjectedSeeds(nil, confirmedParticipants(ids), names, TiebreakOrder{"BOGUS"}, field)
 		require.Error(t, err)
 		var gameErr *Error
 		require.ErrorAs(t, err, &gameErr)
@@ -393,4 +393,18 @@ func TestSortTeamRecordsShared(t *testing.T) {
 		assert.Equal(t, "A", sorted[1].TeamName)
 		assert.Equal(t, "B", sorted[2].TeamName)
 	})
+}
+
+func TestNameTiebreakDoesNotUseUUIDFallback(t *testing.T) {
+	// The empty name must compare as empty, not as the team's UUID string.
+	// The IDs are chosen so a UUID fallback would reverse the expected order.
+	emptyName := uuid.MustParse("ffffffff-ffff-ffff-ffff-ffffffffffff")
+	named := uuid.MustParse("00000000-0000-0000-0000-000000000001")
+	records := []TeamRecord{
+		{TeamID: emptyName},
+		{TeamID: named, TeamName: "Zulu"},
+	}
+	SortTeamRecords(records, TiebreakOrder{TiebreakerName})
+	assert.Equal(t, emptyName, records[0].TeamID)
+	assert.Equal(t, named, records[1].TeamID)
 }

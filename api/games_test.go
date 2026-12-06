@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func gamesTestEvent(id uuid.UUID, status events.EventStatus, closeOffset time.Duration) events.Event {
+func gamesTestEvent(id uuid.UUID, phase events.EventPhase, closeOffset time.Duration) events.Event {
 	now := time.Now()
 	return events.Event{
 		ID:                    id,
@@ -26,7 +26,7 @@ func gamesTestEvent(id uuid.UUID, status events.EventStatus, closeOffset time.Du
 		EndTime:               now.Add(time.Hour),
 		RegistrationCloseTime: now.Add(closeOffset),
 		RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
-		Status:                status,
+		Phase:                 phase,
 	}
 }
 
@@ -86,7 +86,7 @@ func TestGetGames(t *testing.T) {
 		eventID := uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusOpened, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseSetup, -time.Hour), nil
 			},
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return nil, nil
@@ -108,7 +108,7 @@ func TestGetGames(t *testing.T) {
 		a, b := uuid.New(), uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusOpened, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseSetup, -time.Hour), nil
 			},
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return []games.Game{scheduledGame(eventID, 42, 1, 1, a, b)}, nil
@@ -150,7 +150,7 @@ func TestGetGames(t *testing.T) {
 		a, b := uuid.New(), uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusOpened, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseSetup, -time.Hour), nil
 			},
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return []games.Game{scheduledGame(eventID, 1, 1, 1, a, b)}, nil
@@ -175,14 +175,14 @@ func TestGetGames(t *testing.T) {
 
 func TestGenerateGuards(t *testing.T) {
 	closedInProgress := func(eventID uuid.UUID) events.Event {
-		return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour)
+		return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
 	}
 
 	t.Run("registration open refused", func(t *testing.T) {
 		eventID := uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, time.Hour), nil
 			},
 		}
 		format := ROUNDROBIN
@@ -197,11 +197,11 @@ func TestGenerateGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("event must be IN_PROGRESS", func(t *testing.T) {
+	t.Run("event must be QUALIFYING", func(t *testing.T) {
 		eventID := uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusOpened, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseSetup, -time.Hour), nil
 			},
 		}
 		format := ROUNDROBIN
@@ -276,7 +276,7 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		var created []games.Game
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, teamIDs), nil
@@ -320,7 +320,9 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		var reserved int
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
+				event.LastGameNo = 7
+				return event, nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, teamIDs), nil
@@ -369,7 +371,7 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		format, replace := ROUNDROBIN, true
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				// A one-team field fails pure generation.
@@ -409,7 +411,7 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		format, replace := ROUNDROBIN, true
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, teamIDs), nil
@@ -448,7 +450,7 @@ func TestGenerateRoundRobinHandler(t *testing.T) {
 		format, replace := ROUNDROBIN, true
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, teamIDs), nil
@@ -480,7 +482,7 @@ func TestGenerateRoundRobinReplaceScope(t *testing.T) {
 	format, replace := ROUNDROBIN, true
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, teamIDs), nil
@@ -523,7 +525,7 @@ func TestGenerateSwiss(t *testing.T) {
 		format, replace, round := SWISS, true, 2
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, ids), nil
@@ -575,7 +577,9 @@ func TestGenerateSwiss(t *testing.T) {
 		format, replace, round := SWISS, true, 2
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
+				event.LastGameNo = 6
+				return event, nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, ids), nil
@@ -635,7 +639,7 @@ func TestGenerateSwiss(t *testing.T) {
 		format, replace, round := SWISS, true, 2
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, ids), nil
@@ -668,7 +672,7 @@ func TestGenerateSwiss(t *testing.T) {
 		format, round := SWISS, 3
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, ids), nil
@@ -696,7 +700,9 @@ func TestGenerateSwiss(t *testing.T) {
 		var created []games.Game
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
+				event.LastGameNo = 3
+				return event, nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, ids), nil
@@ -731,7 +737,7 @@ func TestGenerateCrossFormatRejected(t *testing.T) {
 	newMock := func() *mockDB {
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}), nil
@@ -773,7 +779,7 @@ func TestGenerateInfraFailureIs500(t *testing.T) {
 	eventID := uuid.New()
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}), nil
@@ -803,17 +809,19 @@ func TestManualCreateGame(t *testing.T) {
 		calls := &[]string{}
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
+				for _, g := range existing {
+					if g.GameNo > event.LastGameNo {
+						event.LastGameNo = g.GameNo
+					}
+				}
+				return event, nil
 			},
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return existing, nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, participants), nil
-			},
-			BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
-				*calls = append(*calls, "separate-guard")
-				return expectedVersion + 1, nil
 			},
 			CreateScheduledGameFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {
 				*calls = append(*calls, "create")
@@ -852,7 +860,7 @@ func TestManualCreateGame(t *testing.T) {
 			require.NotNil(t, r.Game.GameNo)
 			assert.Equal(t, 5, *r.Game.GameNo)
 			assert.Equal(t, GameStatusSCHEDULED, r.Game.Status)
-			assert.Equal(t, QUALIFYING, r.Game.Phase)
+			assert.Equal(t, GamePhaseQUALIFYING, r.Game.Phase)
 			require.NotNil(t, r.Game.MatchFormat)
 			assert.Equal(t, targetScore, *r.Game.MatchFormat.TargetScore)
 		default:
@@ -900,7 +908,7 @@ func TestManualCreateGame(t *testing.T) {
 		created := &[]games.Game{}
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				event := gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour)
+				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
 				event.LastGameNo = 9
 				return event, nil
 			},
@@ -984,7 +992,7 @@ func TestManualCreateGame(t *testing.T) {
 		a, b := uuid.New(), uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusFinalized, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseFinalized, -time.Hour), nil
 			},
 		}
 		body := &CreateGameRequest{
@@ -1032,9 +1040,13 @@ func TestScheduleEdit(t *testing.T) {
 
 	newMock := func(stored games.Game) (*mockDB, *games.Game) {
 		written := &games.Game{}
+		phase := events.EventPhaseQualifying
+		if stored.Phase == games.GamePhasePlayoff {
+			phase = events.EventPhasePlayoffs
+		}
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, phase, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
@@ -1136,8 +1148,8 @@ func TestScheduleEdit(t *testing.T) {
 
 		unchangedPosition := &GameScheduleRequest{
 			Round: 2, Seq: 1,
-			SideA:   GameSideInput{TeamId: &c},
-			SideB:   GameSideInput{TeamId: &d},
+			SideA:   GameSideInput{TeamId: &a},
+			SideB:   GameSideInput{TeamId: &b},
 			Version: 1,
 		}
 		resp, err = gamesTestAPI(mock).PutEventsV1EventIdGamesGameNo(gamesCtx(),
@@ -1146,9 +1158,24 @@ func TestScheduleEdit(t *testing.T) {
 		switch resp.(type) {
 		case PutEventsV1EventIdGamesGameNo200JSONResponse:
 		default:
-			t.Fatalf("side overrides at the same position must stay allowed: %T", resp)
+			t.Fatalf("schedule metadata edits at the same position must stay allowed: %T", resp)
 		}
-		assert.Equal(t, c, *written.SideA.TeamID)
+
+		changedSides := &GameScheduleRequest{
+			Round: 2, Seq: 1,
+			SideA:   GameSideInput{TeamId: &c},
+			SideB:   GameSideInput{TeamId: &d},
+			Version: 2,
+		}
+		resp, err = gamesTestAPI(mock).PutEventsV1EventIdGamesGameNo(gamesCtx(),
+			PutEventsV1EventIdGamesGameNoRequestObject{EventId: eventID, GameNo: 3, Body: changedSides})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PutEventsV1EventIdGamesGameNo409JSONResponse:
+			assert.Contains(t, r.Message, "server-owned")
+		default:
+			t.Fatalf("playoff side overrides must be refused: %T", resp)
+		}
 	})
 
 	t.Run("stale version is a conflict", func(t *testing.T) {
@@ -1217,7 +1244,7 @@ func TestDeleteGame(t *testing.T) {
 		var deleted []int
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
@@ -1244,7 +1271,7 @@ func TestDeleteGame(t *testing.T) {
 		deleted := false
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
@@ -1275,7 +1302,7 @@ func TestDeleteGame(t *testing.T) {
 		var deleted bool
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
@@ -1301,7 +1328,7 @@ func TestDeleteGame(t *testing.T) {
 	t.Run("refuses a FINALIZED event", func(t *testing.T) {
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusFinalized, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseFinalized, -time.Hour), nil
 			},
 		}
 		resp, err := gamesTestAPI(mock).DeleteEventsV1EventIdGamesGameNo(gamesCtx(),
@@ -1318,7 +1345,7 @@ func TestDeleteGame(t *testing.T) {
 	t.Run("missing game is 404", func(t *testing.T) {
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return games.Game{}, games.NewGameDoesNotExistError("missing", nil)
@@ -1343,6 +1370,13 @@ func TestGameResultEndpoint(t *testing.T) {
 	newMock := func(stored games.Game) (*mockDB, *games.Game) {
 		written := &games.Game{}
 		return &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				phase := events.EventPhaseQualifying
+				if stored.Phase == games.GamePhasePlayoff {
+					phase = events.EventPhasePlayoffs
+				}
+				return gamesTestEvent(eventID, phase, -time.Hour), nil
+			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
 			},
@@ -1513,7 +1547,7 @@ func TestGetStandingsHandler(t *testing.T) {
 		scoreW, scoreL, scoreDraw := 10, 5, 7
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return []teams.Participation{
@@ -1570,15 +1604,16 @@ func TestGetStandingsHandler(t *testing.T) {
 func TestPutGameFormat(t *testing.T) {
 	targetScore, timeLimit := 5, 900
 
-	newMock := func(eventStatus events.EventStatus, stored games.Game, updated *games.Game) *mockDB {
+	newMock := func(eventPhase events.EventPhase, stored games.Game, updated *games.Game) *mockDB {
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(stored.EventID, eventStatus, -time.Hour), nil
+				return gamesTestEvent(stored.EventID, eventPhase, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
 			},
-			UpdateGameFormatCheckedFunc: func(ctx context.Context, eventID uuid.UUID, game games.Game) error {
+			UpdateGameFormatCheckedFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error {
+				assert.Equal(t, 1, expectedVersion)
 				*updated = game
 				return nil
 			},
@@ -1594,7 +1629,7 @@ func TestPutGameFormat(t *testing.T) {
 		stored.Version = 4
 		var updated games.Game
 
-		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
+		resp, err := gamesTestAPI(newMock(events.EventPhaseQualifying, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
 			gamesCtx(),
 			PutEventsV1EventIdGamesGameNoFormatRequestObject{
 				EventId: eventID,
@@ -1629,7 +1664,7 @@ func TestPutGameFormat(t *testing.T) {
 		stored.Version = 4
 		var updated games.Game
 
-		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
+		resp, err := gamesTestAPI(newMock(events.EventPhaseQualifying, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
 			gamesCtx(),
 			PutEventsV1EventIdGamesGameNoFormatRequestObject{
 				EventId: eventID,
@@ -1651,7 +1686,7 @@ func TestPutGameFormat(t *testing.T) {
 		stored := scheduledGame(eventID, 7, 2, 1, uuid.New(), uuid.New())
 		var updated games.Game
 
-		resp, err := gamesTestAPI(newMock(events.EventStatusFinalized, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
+		resp, err := gamesTestAPI(newMock(events.EventPhaseFinalized, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
 			gamesCtx(),
 			PutEventsV1EventIdGamesGameNoFormatRequestObject{
 				EventId: eventID,
@@ -1674,7 +1709,7 @@ func TestPutGameFormat(t *testing.T) {
 		var updated games.Game
 		badScore := 0
 
-		resp, err := gamesTestAPI(newMock(events.EventStatusInProgress, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
+		resp, err := gamesTestAPI(newMock(events.EventPhaseQualifying, stored, &updated)).PutEventsV1EventIdGamesGameNoFormat(
 			gamesCtx(),
 			PutEventsV1EventIdGamesGameNoFormatRequestObject{
 				EventId: eventID,

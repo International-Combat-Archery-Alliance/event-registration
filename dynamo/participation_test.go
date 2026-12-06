@@ -49,7 +49,7 @@ func participationEventVersion(t *testing.T, ctx context.Context, eventID uuid.U
 			RegistrationCloseTime: time.Now().Add(-time.Hour).UTC(),
 			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
 			Version:               1,
-			Status:                events.EventStatusInProgress,
+			Phase:                 events.EventPhaseQualifying,
 		}
 		require.NoError(t, db.CreateEvent(ctx, event))
 	}
@@ -262,14 +262,14 @@ func TestRemoveParticipation(t *testing.T) {
 	})
 }
 
-func TestParticipationLockedAfterPlayoffMarker(t *testing.T) {
+func TestParticipationLockedAfterBracketCommit(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("seed is refused after a bracket marker", func(t *testing.T) {
+	t.Run("seed is refused after a bracket commit", func(t *testing.T) {
 		resetTable(ctx)
 		eventID := uuid.New()
-		event := testGameEvent(eventID, events.EventStatusInProgress)
-		event.PlayoffGeneration = 1
+		event := testGameEvent(eventID, events.EventPhaseQualifying)
+		event.Phase = events.EventPhasePlayoffs
 		require.NoError(t, db.CreateEvent(ctx, event))
 
 		participation, history := testParticipation(eventID, uuid.New())
@@ -280,10 +280,10 @@ func TestParticipationLockedAfterPlayoffMarker(t *testing.T) {
 		assert.Equal(t, teams.REASON_QUALIFYING_LOCKED, teamErr.Reason)
 	})
 
-	t.Run("remove is refused after a bracket marker", func(t *testing.T) {
+	t.Run("remove is refused after a bracket commit", func(t *testing.T) {
 		resetTable(ctx)
 		eventID := uuid.New()
-		event := testGameEvent(eventID, events.EventStatusInProgress)
+		event := testGameEvent(eventID, events.EventPhaseQualifying)
 		require.NoError(t, db.CreateEvent(ctx, event))
 
 		participation, history := testParticipation(eventID, uuid.New())
@@ -291,7 +291,7 @@ func TestParticipationLockedAfterPlayoffMarker(t *testing.T) {
 
 		stored, err := db.GetEvent(ctx, eventID)
 		require.NoError(t, err)
-		stored.PlayoffGeneration = 1
+		stored.Phase = events.EventPhasePlayoffs
 		stored.Version++
 		require.NoError(t, db.UpdateEvent(ctx, stored))
 

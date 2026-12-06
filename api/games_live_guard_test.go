@@ -21,7 +21,7 @@ func TestReplaceRefusesLiveQualifyingGames(t *testing.T) {
 	newMock := func(eventID uuid.UUID, ids []uuid.UUID, existing []games.Game, granted, deleted, created *bool) *mockDB {
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListParticipationsForEventFunc: func(ctx context.Context, id uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, ids), nil

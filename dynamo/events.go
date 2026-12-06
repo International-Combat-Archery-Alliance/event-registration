@@ -45,12 +45,11 @@ type eventDynamo struct {
 	ImageName             *string
 	Media                 []eventMediaItemDynamo `dynamodbav:"Media,omitempty"`
 	MailingListGroupID    *string
-	Status                string
+	Phase                 string `dynamodbav:",omitempty"`
 	ScheduleGeneration    int
 	LastGameNo            int
 	Tiebreakers           []string
 	ChampionTeamID        *string
-	PlayoffGeneration     int  `dynamodbav:",omitempty"`
 	PlayoffFieldSize      *int `dynamodbav:",omitempty"`
 }
 
@@ -117,12 +116,11 @@ func newEventDynamo(event events.Event) eventDynamo {
 		ImageName:            event.ImageName,
 		Media:                media,
 		MailingListGroupID:   event.MailingListGroupID,
-		Status:               string(event.Status.NormalizeDefault()),
+		Phase:                string(event.Phase.NormalizeDefault()),
 		ScheduleGeneration:   event.ScheduleGeneration,
 		LastGameNo:           event.LastGameNo,
 		Tiebreakers:          tiebreakersToDynamo(event.Tiebreakers),
 		ChampionTeamID:       uuidPtrToStringPtr(event.ChampionTeamID),
-		PlayoffGeneration:    event.PlayoffGeneration,
 		PlayoffFieldSize:     event.PlayoffFieldSize,
 	}
 }
@@ -196,13 +194,12 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		ImageName:            event.ImageName,
 		Media:                slices.Map(event.Media, eventMediaItemFromDynamo),
 		MailingListGroupID:   event.MailingListGroupID,
-		// Pre-status rows have no Status attribute; default to OPENED.
-		Status:             events.EventStatus(event.Status).NormalizeDefault(),
+		// Pre-phase rows have no Phase attribute; interpret them as SETUP.
+		Phase:              events.EventPhase(event.Phase).NormalizeDefault(),
 		ScheduleGeneration: event.ScheduleGeneration,
 		LastGameNo:         event.LastGameNo,
 		Tiebreakers:        tiebreakersFromDynamo(event.Tiebreakers),
 		ChampionTeamID:     championTeamID,
-		PlayoffGeneration:  event.PlayoffGeneration,
 		PlayoffFieldSize:   event.PlayoffFieldSize,
 	}
 }

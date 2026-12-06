@@ -228,7 +228,7 @@ func TestTeamsDoNotPolluteEventsListing(t *testing.T) {
 		RegistrationCloseTime: time.Now().Add(-time.Hour).UTC(),
 		RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
 		Version:               1,
-		Status:                events.EventStatusOpened,
+		Phase:                 events.EventPhaseSetup,
 	}
 	require.NoError(t, db.CreateEvent(ctx, event))
 	require.NoError(t, db.CreateTeam(ctx, testTeam("Boston Renegades", "Boston, USA")))
@@ -286,7 +286,7 @@ func TestListTeams(t *testing.T) {
 			RegistrationCloseTime: time.Now().Add(-time.Hour).UTC(),
 			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
 			Version:               1,
-			Status:                events.EventStatusOpened,
+			Phase:                 events.EventPhaseSetup,
 		}
 		require.NoError(t, db.CreateEvent(ctx, event))
 		require.NoError(t, db.CreateTeam(ctx, testTeam("Only Team", "Anytown, USA")))

@@ -359,7 +359,7 @@ func TestUpdateEvent(t *testing.T) {
 				{RegType: events.BY_TEAM, Price: money.New(1000, "USD")},
 			},
 			Version:     1,
-			Status:      events.EventStatusInProgress,
+			Phase:       events.EventPhaseQualifying,
 			Tiebreakers: []games.Tiebreaker{games.TiebreakerWins, games.TiebreakerNet},
 		}
 		require.NoError(t, db.CreateEvent(ctx, event))
@@ -994,7 +994,7 @@ func TestEventChampionRoundTrip(t *testing.T) {
 		StartTime:      time.Now().UTC(),
 		EndTime:        time.Now().Add(time.Hour).UTC(),
 		Version:        1,
-		Status:         events.EventStatusInProgress,
+		Phase:          events.EventPhaseQualifying,
 		ChampionTeamID: &champion,
 	}
 	require.NoError(t, db.CreateEvent(ctx, event))

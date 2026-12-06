@@ -579,17 +579,10 @@ func TestTrimPlayoffSeeds(t *testing.T) {
 		}
 		return out
 	}
-	field := func(n int) *int { return &n }
 
-	t.Run("nil field uses every ranked team", func(t *testing.T) {
-		seeds, err := TrimPlayoffSeeds(ranked(8), nil)
-		require.NoError(t, err)
-		assert.Len(t, seeds, 8)
-	})
-
-	t.Run("explicit field truncates to its size", func(t *testing.T) {
+	t.Run("field truncates to its size", func(t *testing.T) {
 		teams := ranked(8)
-		seeds, err := TrimPlayoffSeeds(teams, field(4))
+		seeds, err := TrimPlayoffSeeds(teams, 4)
 		require.NoError(t, err)
 		require.Len(t, seeds, 4)
 		for i := range seeds {
@@ -598,7 +591,7 @@ func TestTrimPlayoffSeeds(t *testing.T) {
 	})
 
 	t.Run("field size outside the supported range is invalid", func(t *testing.T) {
-		_, err := TrimPlayoffSeeds(ranked(8), field(MinPlayoffTeams-1))
+		_, err := TrimPlayoffSeeds(ranked(8), MinPlayoffTeams-1)
 		require.Error(t, err)
 		var gameErr *Error
 		require.ErrorAs(t, err, &gameErr)
@@ -606,16 +599,16 @@ func TestTrimPlayoffSeeds(t *testing.T) {
 	})
 
 	t.Run("too few qualified teams is unavailable", func(t *testing.T) {
-		_, err := TrimPlayoffSeeds(ranked(MinPlayoffTeams-1), nil)
+		_, err := TrimPlayoffSeeds(ranked(MinPlayoffTeams-1), MinPlayoffTeams)
 		require.Error(t, err)
 		var gameErr *Error
 		require.ErrorAs(t, err, &gameErr)
 		assert.Equal(t, REASON_PLAYOFF_FIELD_UNAVAILABLE, gameErr.Reason)
-		assert.Contains(t, gameErr.Message, "Not enough qualified teams")
+		assert.Contains(t, gameErr.Message, "only 2 are qualified")
 	})
 
 	t.Run("requested field larger than the qualified field is unavailable", func(t *testing.T) {
-		_, err := TrimPlayoffSeeds(ranked(4), field(8))
+		_, err := TrimPlayoffSeeds(ranked(4), 8)
 		require.Error(t, err)
 		var gameErr *Error
 		require.ErrorAs(t, err, &gameErr)
@@ -623,13 +616,12 @@ func TestTrimPlayoffSeeds(t *testing.T) {
 		assert.Contains(t, gameErr.Message, "only 4 are qualified")
 	})
 
-	t.Run("unbounded field above the maximum is unavailable", func(t *testing.T) {
-		_, err := TrimPlayoffSeeds(ranked(MaxPlayoffTeams+1), nil)
+	t.Run("field above the maximum is invalid", func(t *testing.T) {
+		_, err := TrimPlayoffSeeds(ranked(MaxPlayoffTeams+1), MaxPlayoffTeams+1)
 		require.Error(t, err)
 		var gameErr *Error
 		require.ErrorAs(t, err, &gameErr)
-		assert.Equal(t, REASON_PLAYOFF_FIELD_UNAVAILABLE, gameErr.Reason)
-		assert.Contains(t, gameErr.Message, "More than 16 teams qualified")
+		assert.Equal(t, REASON_INVALID_SCHEDULE, gameErr.Reason)
 	})
 }
 
@@ -1455,4 +1447,237 @@ func TestQualifyingDrawFallsBackToB(t *testing.T) {
 	loser, ok := Loser(g)
 	require.True(t, ok)
 	assert.Equal(t, a, loser)
+}
+
+func TestValidatePlayoffResultChange(t *testing.T) {
+	eventID := uuid.New()
+	seeds, _ := playoffSeeds(4)
+	bracket, err := GenerateSingleElimination(eventID, seeds)
+	require.NoError(t, err)
+	semi := bracket[0]
+	final := bracket[2]
+	third := bracket[3]
+
+	recorded := semi
+	recorded.Status = GameStatusCompleted
+	recorded.ScoreA, recorded.ScoreB = intPtr(10), intPtr(5)
+
+	t.Run("a recorded result cannot be replaced in place", func(t *testing.T) {
+		updated := recorded
+		updated.ScoreA = intPtr(11)
+		err := ValidatePlayoffResultChange(bracket, recorded, updated)
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_RESULT_LOCKED, gameErr.Reason)
+	})
+
+	t.Run("even the same result requires an explicit retraction", func(t *testing.T) {
+		err := ValidatePlayoffResultChange(bracket, recorded, recorded)
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_RESULT_LOCKED, gameErr.Reason)
+	})
+
+	t.Run("a retraction is allowed while consumers are scheduled", func(t *testing.T) {
+		updated := recorded
+		updated.Status = GameStatusCancelled
+		updated.ScoreA, updated.ScoreB = nil, nil
+		assert.NoError(t, ValidatePlayoffResultChange(bracket, recorded, updated))
+	})
+
+	t.Run("a retraction is refused while an immediate consumer has a result", func(t *testing.T) {
+		withResult := append([]Game(nil), bracket...)
+		for i := range withResult {
+			if withResult[i].ID == final.ID {
+				withResult[i].Status = GameStatusCompleted
+				withResult[i].ScoreA, withResult[i].ScoreB = intPtr(9), intPtr(8)
+			}
+		}
+		updated := recorded
+		updated.Status = GameStatusCancelled
+		updated.ScoreA, updated.ScoreB = nil, nil
+		err := ValidatePlayoffResultChange(withResult, recorded, updated)
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_RESULT_LOCKED, gameErr.Reason)
+		assert.Contains(t, gameErr.Message, "retract it first")
+	})
+
+	t.Run("a third-place consumer also blocks retraction", func(t *testing.T) {
+		withResult := append([]Game(nil), bracket...)
+		for i := range withResult {
+			if withResult[i].ID == third.ID {
+				withResult[i].Status = GameStatusInProgress
+			}
+		}
+		updated := recorded
+		updated.Status = GameStatusCancelled
+		updated.ScoreA, updated.ScoreB = nil, nil
+		err := ValidatePlayoffResultChange(withResult, recorded, updated)
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_RESULT_LOCKED, gameErr.Reason)
+	})
+
+	t.Run("BYE rows are immutable", func(t *testing.T) {
+		byeSeeds, _ := playoffSeeds(3)
+		byeBracket, err := GenerateSingleElimination(eventID, byeSeeds)
+		require.NoError(t, err)
+		bye := byeBracket[0]
+		require.Equal(t, GameStatusBye, bye.Status)
+		updated := bye
+		updated.Status = GameStatusCancelled
+		err = ValidatePlayoffResultChange(byeBracket, bye, updated)
+		require.Error(t, err)
+		var gameErr *Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, REASON_RESULT_LOCKED, gameErr.Reason)
+	})
+}
+
+func TestPlanResultWriteRefusesPlayedTarget(t *testing.T) {
+	eventID := uuid.New()
+	seeds, _ := playoffSeeds(4)
+	bracket, err := GenerateSingleElimination(eventID, seeds)
+	require.NoError(t, err)
+	semi := bracket[0]
+	semi.Status = GameStatusCompleted
+	semi.ScoreA, semi.ScoreB = intPtr(10), intPtr(5)
+	final := bracket[2]
+	final.Status = GameStatusCompleted
+	final.ScoreA, final.ScoreB = intPtr(9), intPtr(8)
+	for i := range bracket {
+		if bracket[i].ID == final.ID {
+			bracket[i] = final
+		}
+	}
+
+	_, _, err = PlanResultWrite(bracket, semi)
+	require.Error(t, err)
+	var gameErr *Error
+	require.ErrorAs(t, err, &gameErr)
+	assert.Equal(t, REASON_RESULT_LOCKED, gameErr.Reason)
+}
+
+func bracketGameByID(t *testing.T, bracket []Game, id uuid.UUID) (Game, int) {
+	t.Helper()
+	for i := range bracket {
+		if bracket[i].ID == id {
+			return bracket[i], i
+		}
+	}
+	t.Fatalf("game %s not found", id)
+	return Game{}, -1
+}
+
+func applyAdvances(t *testing.T, bracket []Game, advances []ResultAdvancement) {
+	t.Helper()
+	for _, advance := range advances {
+		_, index := bracketGameByID(t, bracket, advance.TargetID)
+		bracket[index] = advance.Target
+	}
+}
+
+func TestReverseOrderCorrectionWorkflow(t *testing.T) {
+	eventID := uuid.New()
+	seeds, _ := playoffSeeds(4)
+	bracket, err := GenerateSingleElimination(eventID, seeds)
+	require.NoError(t, err)
+
+	semi := bracket[0]
+	semi2 := bracket[1]
+	final := bracket[2]
+	third := bracket[3]
+
+	record := func(game Game, scoreA, scoreB int) Game {
+		game, index := bracketGameByID(t, bracket, game.ID)
+		game.Status = GameStatusCompleted
+		game.ScoreA, game.ScoreB = intPtr(scoreA), intPtr(scoreB)
+		bracket[index] = game
+		return game
+	}
+	retract := func(game Game) Game {
+		game, index := bracketGameByID(t, bracket, game.ID)
+		game.Status = GameStatusCancelled
+		game.ScoreA, game.ScoreB = nil, nil
+		bracket[index] = game
+		return game
+	}
+
+	// Record the upstream semifinal followed by both downstream games.
+	semiRecorded := record(semi, 10, 5)
+	advances, champion, err := PlanResultWrite(bracket, semiRecorded)
+	require.NoError(t, err)
+	require.Empty(t, champion.Set)
+	applyAdvances(t, bracket, advances)
+
+	semi2Recorded := record(semi2, 9, 3)
+	advances, _, err = PlanResultWrite(bracket, semi2Recorded)
+	require.NoError(t, err)
+	applyAdvances(t, bracket, advances)
+
+	final, _ = bracketGameByID(t, bracket, final.ID)
+	require.True(t, final.SideA.Real() || final.SideB.Real())
+	finalRecorded := record(final, 11, 7)
+	_, champion, err = PlanResultWrite(bracket, finalRecorded)
+	require.NoError(t, err)
+	require.NotNil(t, champion.Set)
+
+	third, _ = bracketGameByID(t, bracket, third.ID)
+	require.True(t, third.SideA.Real() || third.SideB.Real())
+	thirdRecorded := record(third, 8, 6)
+	_, _, err = PlanResultWrite(bracket, thirdRecorded)
+	require.NoError(t, err)
+	require.True(t, BracketResolved(bracket))
+
+	// Correct the results in reverse order: downstream first, upstream last.
+	thirdRetracted := retract(thirdRecorded)
+	require.NoError(t, ValidatePlayoffResultChange(bracket, thirdRecorded, thirdRetracted))
+	finalRetracted := retract(finalRecorded)
+	require.NoError(t, ValidatePlayoffResultChange(bracket, finalRecorded, finalRetracted))
+	_, champion, err = PlanResultWrite(bracket, finalRetracted)
+	require.NoError(t, err)
+	require.True(t, champion.Clear)
+
+	semiRetracted := retract(semiRecorded)
+	require.NoError(t, ValidatePlayoffResultChange(bracket, semiRecorded, semiRetracted))
+	advances, _, err = PlanResultWrite(bracket, semiRetracted)
+	require.NoError(t, err)
+	applyAdvances(t, bracket, advances)
+	require.False(t, BracketResolved(bracket), "cancelled playoff rows keep the bracket unresolved")
+
+	final, _ = bracketGameByID(t, bracket, finalRecorded.ID)
+	assert.Nil(t, final.SideA.TeamID, "the upstream retraction clears its winner-path slot")
+	assert.True(t, final.SideB.Real(), "the other semifinal's slot is untouched")
+	third, _ = bracketGameByID(t, bracket, thirdRecorded.ID)
+	assert.Nil(t, third.SideA.TeamID, "the upstream retraction clears its loser-path slot")
+	assert.True(t, third.SideB.Real(), "the other semifinal's slot is untouched")
+
+	// Re-enter upstream first, then both downstream results. The cancelled
+	// consumers accept their new participants and become resolved as results
+	// are re-entered.
+	semiReentered := record(semiRetracted, 12, 4)
+	require.NoError(t, ValidatePlayoffResultChange(bracket, semiRetracted, semiReentered))
+	advances, _, err = PlanResultWrite(bracket, semiReentered)
+	require.NoError(t, err)
+	applyAdvances(t, bracket, advances)
+
+	final, _ = bracketGameByID(t, bracket, finalRecorded.ID)
+	require.True(t, final.SideA.Real() || final.SideB.Real(), "a cancelled consumer may be refilled")
+	finalReentered := record(final, 13, 9)
+	require.NoError(t, ValidatePlayoffResultChange(bracket, final, finalReentered))
+	_, champion, err = PlanResultWrite(bracket, finalReentered)
+	require.NoError(t, err)
+	require.NotNil(t, champion.Set)
+
+	third, _ = bracketGameByID(t, bracket, thirdRecorded.ID)
+	thirdReentered := record(third, 10, 4)
+	require.NoError(t, ValidatePlayoffResultChange(bracket, third, thirdReentered))
+	_, _, err = PlanResultWrite(bracket, thirdReentered)
+	require.NoError(t, err)
+	require.True(t, BracketResolved(bracket))
 }

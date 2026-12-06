@@ -21,6 +21,7 @@ const (
 	REASON_EVENT_FINALIZED                 ErrorReason = "EVENT_FINALIZED"
 	REASON_QUALIFYING_LOCKED               ErrorReason = "QUALIFYING_LOCKED"
 	REASON_PLAYOFF_FIELD_UNAVAILABLE       ErrorReason = "PLAYOFF_FIELD_UNAVAILABLE"
+	REASON_RESULT_LOCKED                   ErrorReason = "RESULT_LOCKED"
 	REASON_VERSION_CONFLICT                ErrorReason = "VERSION_CONFLICT"
 	REASON_TIMEOUT                         ErrorReason = "TIMEOUT"
 )
@@ -128,6 +129,12 @@ func NewQualifyingLockedError(message string, cause error) *Error {
 // satisfy the requested playoff size.
 func NewPlayoffFieldUnavailableError(message string, cause error) *Error {
 	return newGameError(REASON_PLAYOFF_FIELD_UNAVAILABLE, message, cause)
+}
+
+// NewResultLockedError reports that a recorded result or a played downstream
+// game blocks the requested result change.
+func NewResultLockedError(message string, cause error) *Error {
+	return newGameError(REASON_RESULT_LOCKED, message, cause)
 }
 
 func NewVersionConflictError(message string, cause error) *Error {

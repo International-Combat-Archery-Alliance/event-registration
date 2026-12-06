@@ -57,7 +57,7 @@ func TestDeleteAllowsUnplayedRowsAndRefusesResults(t *testing.T) {
 			deleted := false
 			mock := &mockDB{
 				GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-					return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+					return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 				},
 				GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 					return stored, nil
@@ -104,7 +104,7 @@ func TestDeleteAllowsUnplayedRowsAndRefusesResults(t *testing.T) {
 			deleted := false
 			mock := &mockDB{
 				GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-					return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+					return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 				},
 				GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 					return stored, nil
@@ -143,7 +143,7 @@ func TestRoundRobinReplaceSweepsByeAndCancelledRows(t *testing.T) {
 	format, replace := ROUNDROBIN, true
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, teamIDs), nil
@@ -194,7 +194,7 @@ func TestGenerateStrandedFieldIsHonest409(t *testing.T) {
 	format, round := SWISS, 2
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, teamIDs), nil
@@ -253,7 +253,7 @@ func TestScheduleEditSlotOccupiedMessage(t *testing.T) {
 	stored := scheduledGame(eventID, 3, 1, 1, a, b)
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 		},
 		GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 			return stored, nil
@@ -310,7 +310,7 @@ func TestMidFlightResultReplaceIsAbortedAndRecoverable(t *testing.T) {
 	deleteCalls := 0
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, teamIDs), nil
@@ -394,7 +394,7 @@ func TestStandingsTiebreakersPerEvent(t *testing.T) {
 	newMock := func(order games.TiebreakOrder) *mockDB {
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				event := gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour)
+				event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
 				event.Tiebreakers = order
 				return event, nil
 			},

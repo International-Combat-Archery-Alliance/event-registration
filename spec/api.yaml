@@ -617,7 +617,7 @@ paths:
     post:
       operationId: PostEventsV1EventIdGames
       summary: Create a game by hand
-      description: Admin-only. Creates one SCHEDULED QUALIFYING game; gameNo is minted from the event's monotonic high-water mark and is never recycled. Both sides must be CONFIRMED participants of the event. Blocked once the event is FINALIZED.
+      description: Admin-only. Creates one SCHEDULED QUALIFYING game; gameNo is minted from the event's monotonic high-water mark and is never recycled. Both sides must be CONFIRMED participants of the event. Requires the event to be QUALIFYING and is blocked once the event is FINALIZED.
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -662,7 +662,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Event FINALIZED, concurrent schedule change, or the round/seq position is already taken.
+          description: Event is not QUALIFYING (or is FINALIZED), concurrent schedule change, or the round/seq position is already taken.
           content:
             application/json:
               schema:
@@ -739,7 +739,7 @@ paths:
     put:
       operationId: PutEventsV1EventIdGamesGameNo
       summary: Edit a SCHEDULED game's schedule fields
-      description: Admin schedule edit (round, seq, sides, startTime, notes). Only valid while the game is SCHEDULED; results go through the result endpoint. Both sides must be CONFIRMED participants of the event. Blocked once the event is FINALIZED.
+      description: Admin schedule edit (round, seq, sides, startTime, notes). Only valid while the game is SCHEDULED; results go through the result endpoint. Both sides must be CONFIRMED participants of the event. Playoff round/seq and sides are server-owned, so a playoff row accepts only startTime, notes, and matchFormat changes. Requires the event phase to match the game phase and is blocked once the event is FINALIZED.
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -792,7 +792,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Game is not SCHEDULED, event FINALIZED, or version conflict.
+          description: Game is not SCHEDULED, event phase does not match or is FINALIZED, or version conflict.
           content:
             application/json:
               schema:
@@ -806,7 +806,7 @@ paths:
     delete:
       operationId: DeleteEventsV1EventIdGamesGameNo
       summary: Delete a SCHEDULED game
-      description: Admin-only. Deletes an unplayed row (SCHEDULED, BYE, or CANCELLED). A recorded result (COMPLETED, FORFEIT, DOUBLE_FORFEIT) is never deleted.
+      description: Admin-only. Deletes an unplayed QUALIFYING row (SCHEDULED, BYE, or CANCELLED) while the event is QUALIFYING. A recorded result (COMPLETED, FORFEIT, DOUBLE_FORFEIT) or any PLAYOFF row is never deleted.
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -843,7 +843,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Game holds a result, event FINALIZED, or concurrent schedule change.
+          description: Game holds a result, event is not QUALIFYING or is FINALIZED, or concurrent schedule change.
           content:
             application/json:
               schema:
@@ -858,7 +858,7 @@ paths:
     put:
       operationId: PutEventsV1EventIdGamesGameNoResult
       summary: Enter a game result
-      description: Admin-only. Always takes the full result shape (status, scores, forfeit side); omitted result fields clear. Blocked once the event is FINALIZED.
+      description: Admin-only. Always takes the full result shape (status, scores, forfeit side); omitted result fields clear. A recorded playoff result cannot be replaced in place; retract it with CANCELLED after retracting its downstream games first. Playoff BYE rows are immutable. Requires the event phase to match the game phase and is blocked once the event is FINALIZED.
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -911,7 +911,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Event FINALIZED or version conflict.
+          description: Event FINALIZED, event phase mismatch, result locked, or version conflict.
           content:
             application/json:
               schema:
@@ -926,7 +926,7 @@ paths:
     put:
       operationId: PutEventsV1EventIdGamesGameNoFormat
       summary: Update a game's match format
-      description: Admin-only. Replaces only the display match-format metadata, without changing the schedule or result. Allowed for any game status, but refused once the event is FINALIZED.
+      description: Admin-only. Replaces only the display match-format metadata without changing the schedule or result. Allowed for any game status while the event is in the game's phase (QUALIFYING or PLAYOFFS); the event version advances atomically with the write and the request is refused once the event is FINALIZED.
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -979,7 +979,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Event FINALIZED or version conflict.
+          description: Event FINALIZED, event phase mismatch, or version conflict.
           content:
             application/json:
               schema:
@@ -994,7 +994,7 @@ paths:
     post:
       operationId: PostEventsV1EventIdPlayoffsGenerate
       summary: Generate a single-elimination playoff bracket
-      description: "Admin-only. Derives the qualified seeds from the standings (CONFIRMED teams with at least one qualifying game), optionally trims to numTeams, then replaces every unplayed PLAYOFF row with a fresh bracket. Refused once a playoff game holds a result. Only SINGLE_ELIMINATION is supported."
+      description: "Admin-only. Derives the qualified seeds from the standings (CONFIRMED teams with at least one qualifying game), trims to the event's playoffFieldSize, then replaces the bracket and freezes a seed snapshot in one transaction. Refused once a playoff game holds a live or recorded result. Only SINGLE_ELIMINATION is supported."
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -1041,7 +1041,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: Generation refused by event, field, or bracket state.
+          description: Generation refused by event phase, missing playoff field size, field availability, or bracket state.
           content:
             application/json:
               schema:
@@ -1056,7 +1056,7 @@ paths:
     get:
       operationId: GetEventsV1EventIdBracket
       summary: Get an event's playoff bracket
-      description: Public playoff bracket with team names joined, the resolved champion, and bracket-adjusted placement once every game is resolved. Placement is empty while the bracket is unresolved or absent.
+      description: Public playoff bracket with team names joined, the resolved champion, and bracket-adjusted placement once every game is resolved. Placement uses the frozen bracket seed snapshot and is empty while the bracket is unresolved or absent.
       security: []
       parameters:
         - name: eventId
@@ -1090,7 +1090,7 @@ paths:
     get:
       operationId: GetEventsV1EventIdBracketProjection
       summary: Project the playoff bracket from current standings
-      description: Public, read-only projection of the single-elimination bracket from the current qualifying standings. Uses the event's playoff field size and only resolved qualifying results. Returns no games when the field size is unset or fewer than that many teams have played. Never writes a bracket.
+      description: Public, read-only projection of the single-elimination bracket from the current qualifying standings. Requires the event's playoffFieldSize and only uses resolved qualifying results. Returns no games when fewer than that many teams have played. Never writes a bracket.
       security: []
       parameters:
         - name: eventId
@@ -1103,13 +1103,19 @@ paths:
             example: 00000000-0000-0000-0000-000000000000
       responses:
         '200':
-          description: The projected bracket. Games are empty when the event has no playoff field size or not enough teams have qualifying results.
+          description: The projected bracket. Games are empty when not enough teams have qualifying results.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Bracket'
         '404':
           description: Event not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The event's playoff field size is not set.
           content:
             application/json:
               schema:
@@ -1678,7 +1684,7 @@ components:
           minimum: 3
           maximum: 16
           nullable: true
-          description: Number of teams that qualify for the single-elimination playoff bracket. Null means unset; public projections are hidden until it is set.
+          description: Number of teams that qualify for the single-elimination playoff bracket. This is the only field-size input; it must be set before the bracket can be projected or generated.
           example: 8
         rulesDocLink:
           type: string
@@ -1784,12 +1790,18 @@ components:
           minimum: 0
     EventStatus:
       type: string
-      description: Lifecycle state of an event (RFC-0002 §3). Optional in the API; defaults server-side to OPENED.
+      description: Event lifecycle phase (ADR-0010). Optional in the API; absent means preserve on PATCH and default to SETUP on create. QUALIFYING to PLAYOFFS happens only through a successful bracket commit, so PLAYOFFS cannot be set on create. SETUP cannot be finalized directly.
       enum:
-        - OPENED
-        - IN_PROGRESS
+        - SETUP
+        - QUALIFYING
+        - PLAYOFFS
         - FINALIZED
-      example: OPENED
+      x-enum-varnames:
+        - EventStatusSETUP
+        - EventStatusQUALIFYING
+        - EventStatusPLAYOFFS
+        - EventStatusFINALIZED
+      example: SETUP
     Tiebreaker:
       type: string
       description: One standings/Swiss comparator key (D34). NET compares score differential, WINS wins, DRAWS draws, PF points for, NAME display name (ascending, final fallback is team ID).
@@ -1954,6 +1966,9 @@ components:
       enum:
         - QUALIFYING
         - PLAYOFF
+      x-enum-varnames:
+        - GamePhaseQUALIFYING
+        - GamePhasePLAYOFF
       example: QUALIFYING
     GameStatus:
       type: string
@@ -1965,6 +1980,14 @@ components:
         - DOUBLE_FORFEIT
         - CANCELLED
         - BYE
+      x-enum-varnames:
+        - GameStatusSCHEDULED
+        - GameStatusINPROGRESS
+        - GameStatusCOMPLETED
+        - GameStatusFORFEIT
+        - GameStatusDOUBLEFORFEIT
+        - GameStatusCANCELLED
+        - GameStatusBYE
       example: SCHEDULED
     GameFeedOutcome:
       type: string
@@ -2326,12 +2349,6 @@ components:
       properties:
         type:
           $ref: '#/components/schemas/PlayoffType'
-        numTeams:
-          type: integer
-          minimum: 3
-          maximum: 16
-          description: Number of qualified teams to seed, between 3 and 16. Defaults to every non-DNS team, but a field larger than 16 requires an explicit value. Must not exceed the available qualified field.
-          example: 8
         matchFormat:
           nullable: true
           allOf:
@@ -2353,7 +2370,7 @@ components:
           example: 1
         teamName:
           type: string
-          description: Joined display name; absent when the team cannot be read.
+          description: Name frozen in the bracket seed snapshot; absent only when no snapshot exists.
           example: Boston Renegades
         qualifyingRank:
           type: integer

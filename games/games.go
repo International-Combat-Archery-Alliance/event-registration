@@ -208,34 +208,20 @@ type Repository interface {
 	GetGameByNumber(ctx context.Context, eventID uuid.UUID, gameNo int) (Game, error)
 	ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]Game, error)
 
-	// ListGamesForEventConsistent reads with strong consistency. Playoff
-	// generation uses it to re-derive the seed standings after the bracket
-	// marker is granted, so a qualifying result committed just before the
-	// marker is never missed by a weaker read.
+	// ListGamesForEventConsistent reads every game page with strong
+	// consistency. Bracket generation uses it for the seed inputs so a result
+	// committed before the event-version read can never be missing from the
+	// snapshot.
 	ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]Game, error)
 
-	// BeginScheduleWrite is the epoch grant for a multi-step schedule write
-	// (generate): it advances ScheduleGeneration and Version only when the
-	// event still carries expectedVersion and is not FINALIZED. It returns
-	// the new event Version, which later steps of the same write pass as
-	// their epoch. It writes no games, so a read taken after a successful
+	// BeginScheduleWrite is the epoch grant for a multi-step qualifying
+	// schedule write (generate): it advances ScheduleGeneration and Version
+	// only when the event still carries expectedVersion and is QUALIFYING. It
+	// returns the new event Version, which later steps of the same write pass
+	// as their epoch. It writes no games, so a read taken after a successful
 	// grant cannot be raced by another schedule writer without that writer
 	// invalidating this epoch.
 	BeginScheduleWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
-
-	// BeginPlayoffWrite is the epoch grant for generating a playoff bracket.
-	// It sets PlayoffGeneration (permanently locking the qualifying field),
-	// advances Version and ScheduleGeneration, and requires expectedVersion
-	// to still be current and the event not FINALIZED. It returns the new
-	// event Version. Once the marker exists, no qualifying schedule write can
-	// pass its precondition.
-	BeginPlayoffWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
-
-	// AbortPlayoffWrite clears the playoff marker after a generation failure
-	// that occurred before the bracket was fully written. It is best-effort:
-	// an already-cleared or finalized event is left alone. A retry after a
-	// partial write sweeps the unplayed rows and regenerates the bracket.
-	AbortPlayoffWrite(ctx context.Context, eventID uuid.UUID) error
 
 	// ReserveGameNumbers advances the event's LastGameNo high-water mark to
 	// lastGameNo (never backwards) and advances Version when expectedVersion
@@ -243,11 +229,11 @@ type Repository interface {
 	// Returns the new event Version.
 	ReserveGameNumbers(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
 
-	// CreateGames writes a generated schedule. The write requires the event to
-	// still be at epochVersion and not FINALIZED, and every game may only
-	// replace a missing or SCHEDULED row: a preserved result blocks its slot
-	// instead of being overwritten. A batch is not atomic as a whole, so a
-	// mid-flight result or a concurrent epoch change can leave earlier games
+	// CreateGames writes a generated qualifying schedule. The write requires
+	// the event to still be at epochVersion and QUALIFYING, and every game may
+	// only replace a missing or SCHEDULED row: a preserved result blocks its
+	// slot instead of being overwritten. A batch is not atomic as a whole, so
+	// a mid-flight result or a concurrent epoch change can leave earlier games
 	// written; the caller aborts and a later replace sweeps the unplayed
 	// leftovers.
 	CreateGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []Game) error
@@ -255,14 +241,14 @@ type Repository interface {
 	// DeleteGames deletes the named unplayed games. Rows are resolved from a
 	// pre-delete read; every delete requires that row's Version and that the
 	// row is still deletable (SCHEDULED/BYE/CANCELLED), and the event must
-	// still be at epochVersion and not FINALIZED. A result recorded after the
+	// still be at epochVersion and QUALIFYING. A result recorded after the
 	// pre-delete read advances the row's Version, so a later delete of that
 	// row fails; earlier deletions may already have committed. Results
 	// themselves are never deleted.
 	DeleteGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
 
 	// CreateScheduledGame folds the schedule guard and the row write into one
-	// operation: the event update (Version CAS, FINALIZED barrier,
+	// operation: the event update (Version CAS, QUALIFYING phase,
 	// ScheduleGeneration +1, LastGameNo = game.GameNo) and the create happen
 	// together or not at all. The caller mints game.GameNo from the
 	// high-water mark it read; a concurrent schedule writer that committed
@@ -281,25 +267,27 @@ type Repository interface {
 	// row is removed in the same write and the destination must be empty.
 	UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated Game) error
 
-	// UpdateGameChecked writes a game result. It does not change the
-	// schedule, so it does not advance the event Version; it refuses once the
-	// event is FINALIZED and requires the row's Version and GameNo: the GameNo
-	// makes a stale result fail against a row regenerated at the same (phase,
-	// round, seq) slot, which is a different game.
+	// UpdateGameChecked writes a qualifying result. It requires the event to
+	// still be QUALIFYING and atomically bumps the event Version so an
+	// in-flight finalize is invalidated. It also requires the row's Version
+	// and GameNo: the GameNo makes a stale result fail against a row
+	// regenerated at the same (phase, round, seq) slot, which is a different
+	// game.
 	UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game Game) error
 
-	// UpdateGameFormatChecked rewrites only the display match format. It is
-	// not a schedule or result write: it does not advance the event Version or
-	// ScheduleGeneration and it is allowed for any game status. It still
-	// refuses once the event is FINALIZED, and requires the row's Version and
-	// GameNo so a concurrent edit cannot clobber a newer row.
-	UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, game Game) error
+	// UpdateGameFormatChecked rewrites only the display match format. It is a
+	// narrow write, but it is still an event-scoped mutation: the event must
+	// be at expectedVersion and in the game's current phase, and the event
+	// Version advances atomically with the row write. It requires the row's
+	// Version and GameNo so a concurrent edit cannot clobber a newer row.
+	UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, game Game) error
 
-	// UpdateGameResultAdvancing writes a game result and, in the same
+	// UpdateGameResultAdvancing writes a playoff result and, in the same
 	// operation, fills the winner/loser destination slots and applies the
-	// champion write. Each target row is written from the caller's fresh read
-	// (Target) and requires TargetVersion, so a downstream game edited in the
-	// meantime fails the whole write instead of being clobbered.
+	// champion write. The event must still be PLAYOFFS. Each target row is
+	// written from the caller's fresh read (Target) and requires
+	// TargetVersion, so a downstream game edited in the meantime fails the
+	// whole write instead of being clobbered.
 	UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, game Game, advances []ResultAdvancement, champion ChampionChange) error
 }
 
@@ -501,4 +489,74 @@ func requireContestedSides(g Game) error {
 		return NewInvalidGameResultError("game sides must be distinct teams", nil)
 	}
 	return nil
+}
+
+// ValidateScheduleUpdate enforces the persistence-safe schedule-edit contract:
+// only an unplayed row may be edited, game identity and the row version
+// advance are fixed, and a PLAYOFF edit may change only schedule metadata.
+// Round/seq, sides, feeder links, and feed outcomes remain server-owned for a
+// bracket row.
+func ValidateScheduleUpdate(stored, updated Game) error {
+	if stored.ID != updated.ID || stored.EventID != updated.EventID ||
+		stored.GameNo != updated.GameNo || stored.Phase != updated.Phase {
+		return NewInvalidScheduleError("schedule update must preserve game identity", nil)
+	}
+	if stored.Status != GameStatusScheduled || updated.Status != GameStatusScheduled {
+		return NewVersionConflictError(fmt.Sprintf("Game %d is not SCHEDULED and cannot be edited", stored.GameNo), nil)
+	}
+	if updated.Version != stored.Version+1 {
+		return NewInvalidScheduleError("schedule update must advance the game version by one", nil)
+	}
+	if stored.Phase != GamePhasePlayoff {
+		return nil
+	}
+
+	if stored.Round != updated.Round || stored.Seq != updated.Seq {
+		return NewInvalidScheduleError("playoff round and position are server-owned", nil)
+	}
+	if !sameSide(stored.SideA, updated.SideA) || !sameSide(stored.SideB, updated.SideB) {
+		return NewInvalidScheduleError("playoff sides are server-owned", nil)
+	}
+	if !sameUUIDPtr(stored.NextGameID, updated.NextGameID) ||
+		!sameSlotPtr(stored.NextGameSlot, updated.NextGameSlot) ||
+		!sameUUIDPtr(stored.LoserNextGameID, updated.LoserNextGameID) ||
+		!sameSlotPtr(stored.LoserNextGameSlot, updated.LoserNextGameSlot) ||
+		!sameUUIDPtr(stored.PrevAID, updated.PrevAID) ||
+		!sameUUIDPtr(stored.PrevBID, updated.PrevBID) ||
+		stored.PrevAOutcome != updated.PrevAOutcome ||
+		stored.PrevBOutcome != updated.PrevBOutcome {
+		return NewInvalidScheduleError("playoff feeder links are server-owned", nil)
+	}
+	return nil
+}
+
+func sameSide(a, b Side) bool {
+	if a.IsBye != b.IsBye ||
+		!sameUUIDPtr(a.TeamID, b.TeamID) ||
+		!sameUUIDPtr(a.AdvancedFrom, b.AdvancedFrom) ||
+		!sameIntPtr(a.Seed, b.Seed) {
+		return false
+	}
+	return true
+}
+
+func sameUUIDPtr(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func sameIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func sameSlotPtr(a, b *GameSlot) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }

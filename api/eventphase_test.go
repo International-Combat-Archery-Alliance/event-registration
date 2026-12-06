@@ -13,10 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPostEventsDefaultsStatusOpened(t *testing.T) {
+func TestPostEventsDefaultsPhaseSetup(t *testing.T) {
 	now := time.Now()
 	reqBody := PostEventsV1JSONRequestBody{
-		Name:                  "Status Default Event",
+		Name:                  "Phase Default Event",
 		StartTime:             now,
 		EndTime:               now.Add(time.Hour),
 		RegistrationCloseTime: now,
@@ -37,27 +37,27 @@ func TestPostEventsDefaultsStatusOpened(t *testing.T) {
 	switch r := resp.(type) {
 	case PostEventsV1200JSONResponse:
 		require.NotNil(t, r.Status)
-		assert.Equal(t, EventStatusOPENED, *r.Status)
+		assert.Equal(t, EventStatusSETUP, *r.Status)
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
-	assert.Equal(t, events.EventStatusOpened, captured.Status)
+	assert.Equal(t, events.EventPhaseSetup, captured.Phase)
 }
 
-func TestPostEventsRespectsExplicitStatus(t *testing.T) {
+func TestPostEventsRespectsExplicitPhase(t *testing.T) {
 	now := time.Now()
-	inProgress := EventStatusINPROGRESS
+	qualifying := EventStatusQUALIFYING
 	reqBody := PostEventsV1JSONRequestBody{
-		Name:                  "Explicit Status Event",
+		Name:                  "Explicit Phase Event",
 		StartTime:             now,
 		EndTime:               now.Add(time.Hour),
 		RegistrationCloseTime: now,
 		RegistrationOptions:   []EventRegistrationOption{{RegistrationType: ByIndividual, Price: Money{Amount: 5000, Currency: "USD"}}},
-		Status:                &inProgress,
+		Status:                &qualifying,
 	}
 	mock := &mockDB{
 		CreateEventFunc: func(ctx context.Context, event events.Event) error {
-			assert.Equal(t, events.EventStatusInProgress, event.Status)
+			assert.Equal(t, events.EventPhaseQualifying, event.Phase)
 			return nil
 		},
 	}
@@ -68,13 +68,13 @@ func TestPostEventsRespectsExplicitStatus(t *testing.T) {
 	switch r := resp.(type) {
 	case PostEventsV1200JSONResponse:
 		require.NotNil(t, r.Status)
-		assert.Equal(t, EventStatusINPROGRESS, *r.Status)
+		assert.Equal(t, EventStatusQUALIFYING, *r.Status)
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
 }
 
-func TestPatchEventsStatusTransitions(t *testing.T) {
+func TestPatchEventsPhaseTransitions(t *testing.T) {
 	newEventBody := func(status *EventStatus) Event {
 		now := time.Now()
 		return Event{
@@ -92,7 +92,7 @@ func TestPatchEventsStatusTransitions(t *testing.T) {
 		eventID := uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusInProgress, TimeZone: time.UTC}, nil
+				return events.Event{ID: eventID, Version: 1, Name: "E", Phase: events.EventPhaseQualifying, TimeZone: time.UTC}, nil
 			},
 			UpdateEventFunc: func(ctx context.Context, event events.Event) error { return nil },
 		}
@@ -104,7 +104,7 @@ func TestPatchEventsStatusTransitions(t *testing.T) {
 		switch r := resp.(type) {
 		case PatchEventsV1Id200JSONResponse:
 			require.NotNil(t, r.Event.Status)
-			assert.Equal(t, EventStatusINPROGRESS, *r.Event.Status)
+			assert.Equal(t, EventStatusQUALIFYING, *r.Event.Status)
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
@@ -114,18 +114,38 @@ func TestPatchEventsStatusTransitions(t *testing.T) {
 		eventID := uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusOpened, TimeZone: time.UTC}, nil
+				return events.Event{ID: eventID, Version: 1, Name: "E", Phase: events.EventPhaseSetup, TimeZone: time.UTC}, nil
 			},
 			UpdateEventFunc: func(ctx context.Context, event events.Event) error { return nil },
 		}
 		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
 
-		body := newEventBody(ptrStatus(EventStatusINPROGRESS))
+		body := newEventBody(ptrStatus(EventStatusQUALIFYING))
 		resp, err := api.PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger), PatchEventsV1IdRequestObject{Id: eventID, Body: &body})
 		require.NoError(t, err)
 		switch r := resp.(type) {
 		case PatchEventsV1Id200JSONResponse:
-			assert.Equal(t, EventStatusINPROGRESS, *r.Event.Status)
+			assert.Equal(t, EventStatusQUALIFYING, *r.Event.Status)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("PATCH cannot enter PLAYOFFS", func(t *testing.T) {
+		eventID := uuid.New()
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{ID: eventID, Version: 1, Name: "E", Phase: events.EventPhaseQualifying, TimeZone: time.UTC}, nil
+			},
+		}
+		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+
+		body := newEventBody(ptrStatus(EventStatusPLAYOFFS))
+		resp, err := api.PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger), PatchEventsV1IdRequestObject{Id: eventID, Body: &body})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PatchEventsV1Id400JSONResponse:
+			assert.Equal(t, InvalidBody, r.Code)
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
@@ -135,12 +155,12 @@ func TestPatchEventsStatusTransitions(t *testing.T) {
 		eventID := uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusFinalized, TimeZone: time.UTC}, nil
+				return events.Event{ID: eventID, Version: 1, Name: "E", Phase: events.EventPhaseFinalized, TimeZone: time.UTC}, nil
 			},
 		}
 		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
 
-		body := newEventBody(ptrStatus(EventStatusOPENED))
+		body := newEventBody(ptrStatus(EventStatusSETUP))
 		resp, err := api.PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger), PatchEventsV1IdRequestObject{Id: eventID, Body: &body})
 		require.NoError(t, err)
 		switch r := resp.(type) {
@@ -155,7 +175,7 @@ func TestPatchEventsStatusTransitions(t *testing.T) {
 		eventID := uuid.New()
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusOpened, TimeZone: time.UTC}, nil
+				return events.Event{ID: eventID, Version: 1, Name: "E", Phase: events.EventPhaseSetup, TimeZone: time.UTC}, nil
 			},
 		}
 		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
@@ -177,34 +197,35 @@ func ptrStatus(s EventStatus) *EventStatus {
 	return &s
 }
 
-func TestEventStatusConverters(t *testing.T) {
+func TestEventPhaseConverters(t *testing.T) {
 	t.Run("round trip", func(t *testing.T) {
 		for _, tc := range []struct {
-			domain events.EventStatus
+			domain events.EventPhase
 			api    EventStatus
 		}{
-			{events.EventStatusOpened, EventStatusOPENED},
-			{events.EventStatusInProgress, EventStatusINPROGRESS},
-			{events.EventStatusFinalized, EventStatusFINALIZED},
+			{events.EventPhaseSetup, EventStatusSETUP},
+			{events.EventPhaseQualifying, EventStatusQUALIFYING},
+			{events.EventPhasePlayoffs, EventStatusPLAYOFFS},
+			{events.EventPhaseFinalized, EventStatusFINALIZED},
 		} {
 			got, err := eventStatusToApiStatus(tc.domain)
 			require.NoError(t, err)
 			assert.Equal(t, tc.api, got)
 
-			back, err := apiStatusToEventStatus(tc.api)
+			back, err := apiStatusToEventPhase(tc.api)
 			require.NoError(t, err)
 			assert.Equal(t, tc.domain, back)
 		}
 	})
 
 	t.Run("unknown values error", func(t *testing.T) {
-		_, err := eventStatusToApiStatus(events.EventStatus("BOGUS"))
+		_, err := eventStatusToApiStatus(events.EventPhase("BOGUS"))
 		assert.Error(t, err)
-		_, err = apiStatusToEventStatus(EventStatus("BOGUS"))
+		_, err = apiStatusToEventPhase(EventStatus("BOGUS"))
 		assert.Error(t, err)
 	})
 
-	t.Run("event round trip preserves status", func(t *testing.T) {
+	t.Run("event round trip preserves phase", func(t *testing.T) {
 		now := time.Now()
 		domain := events.Event{
 			ID:                    uuid.New(),
@@ -215,12 +236,12 @@ func TestEventStatusConverters(t *testing.T) {
 			EndTime:               now.Add(time.Hour),
 			RegistrationCloseTime: now,
 			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
-			Status:                events.EventStatusInProgress,
+			Phase:                 events.EventPhaseQualifying,
 		}
 		apiEvent, err := eventToApiEvent(domain)
 		require.NoError(t, err)
 		require.NotNil(t, apiEvent.Status)
-		assert.Equal(t, EventStatusINPROGRESS, *apiEvent.Status)
+		assert.Equal(t, EventStatusQUALIFYING, *apiEvent.Status)
 	})
 }
 
@@ -228,7 +249,7 @@ func TestPostEventsRejectsInvalidStatus(t *testing.T) {
 	now := time.Now()
 	bogus := EventStatus("BOGUS")
 	reqBody := PostEventsV1JSONRequestBody{
-		Name:                  "Bogus Status Event",
+		Name:                  "Bogus Phase Event",
 		StartTime:             now,
 		EndTime:               now.Add(time.Hour),
 		RegistrationCloseTime: now,
@@ -277,7 +298,7 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 		var updated bool
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusInProgress, TimeZone: time.UTC}, nil
+				return events.Event{ID: eventID, Version: 1, Name: "E", Phase: events.EventPhaseQualifying, TimeZone: time.UTC}, nil
 			},
 			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 				return []games.Game{
@@ -289,7 +310,7 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 			},
 			UpdateEventFunc: func(ctx context.Context, event events.Event) error {
 				updated = true
-				assert.Equal(t, events.EventStatusFinalized, event.Status)
+				assert.Equal(t, events.EventPhaseFinalized, event.Phase)
 				return nil
 			},
 		}
@@ -345,7 +366,7 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 			var updated bool
 			mock := &mockDB{
 				GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-					return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusInProgress, TimeZone: time.UTC}, nil
+					return events.Event{ID: eventID, Version: 1, Name: "E", Phase: events.EventPhaseQualifying, TimeZone: time.UTC}, nil
 				},
 				ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 					return tc.games, nil
@@ -374,7 +395,7 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 		var updated bool
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return events.Event{ID: eventID, Version: 1, Name: "E", Status: events.EventStatusFinalized, TimeZone: time.UTC}, nil
+				return events.Event{ID: eventID, Version: 1, Name: "E", Phase: events.EventPhaseFinalized, TimeZone: time.UTC}, nil
 			},
 			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 				t.Fatal("an already-FINALIZED event must not load games")
@@ -398,4 +419,33 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 		}
 		assert.True(t, updated)
 	})
+}
+
+func TestPostEventsRejectsPlayoffsPhase(t *testing.T) {
+	now := time.Now()
+	playoffs := EventStatusPLAYOFFS
+	reqBody := PostEventsV1JSONRequestBody{
+		Name:                  "Direct Playoffs Event",
+		StartTime:             now,
+		EndTime:               now.Add(time.Hour),
+		RegistrationCloseTime: now,
+		RegistrationOptions:   []EventRegistrationOption{{RegistrationType: ByIndividual, Price: Money{Amount: 5000, Currency: "USD"}}},
+		Status:                &playoffs,
+	}
+	mock := &mockDB{
+		CreateEventFunc: func(ctx context.Context, event events.Event) error {
+			t.Fatal("CreateEvent must not run for a direct PLAYOFFS create")
+			return nil
+		},
+	}
+	api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+
+	resp, err := api.PostEventsV1(ctxWithLogger(context.Background(), noopLogger), PostEventsV1RequestObject{Body: &reqBody})
+	require.NoError(t, err)
+	switch r := resp.(type) {
+	case PostEventsV1400JSONResponse:
+		assert.Equal(t, InvalidBody, r.Code)
+	default:
+		t.Fatalf("unexpected response type: %T", resp)
+	}
 }
