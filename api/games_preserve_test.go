@@ -206,10 +206,10 @@ func TestReplaceMirroredRoundRobinPreservesOneOfTwoMeetings(t *testing.T) {
 	completed.ScoreA, completed.ScoreB = ptrInt(10), ptrInt(5)
 	completed.Version = 2
 	generated[0] = completed
-	pair := unorderedPairKey(*completed.SideA.TeamID, *completed.SideB.TeamID)
+	pair := games.UnorderedPairKey(*completed.SideA.TeamID, *completed.SideB.TeamID)
 	secondMeeting := 0
 	for _, g := range generated[1:] {
-		if unorderedPairKey(*g.SideA.TeamID, *g.SideB.TeamID) == pair {
+		if games.UnorderedPairKey(*g.SideA.TeamID, *g.SideB.TeamID) == pair {
 			secondMeeting++
 		}
 	}
@@ -252,7 +252,7 @@ func TestReplaceMirroredRoundRobinPreservesOneOfTwoMeetings(t *testing.T) {
 		if g.GameNo == completed.GameNo {
 			continue
 		}
-		if unorderedPairKey(*g.SideA.TeamID, *g.SideB.TeamID) == pair {
+		if games.UnorderedPairKey(*g.SideA.TeamID, *g.SideB.TeamID) == pair {
 			remainingMeeting++
 		}
 	}

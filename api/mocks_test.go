@@ -171,6 +171,7 @@ type mockDB struct {
 	CreateScheduledGameFunc                  func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	DeleteScheduledGameFunc                  func(ctx context.Context, eventID uuid.UUID, expectedVersion int, game games.Game) error
 	UpdateGameScheduleCheckedFunc            func(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error
+	OverridePlayoffSidesCheckedFunc          func(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error
 	ReplaceBracketFunc                       func(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase events.EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
 	GetBracketSnapshotFunc                   func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 	FinalizeEventFunc                        func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error
@@ -365,6 +366,13 @@ func (m *mockDB) DeleteScheduledGame(ctx context.Context, eventID uuid.UUID, exp
 func (m *mockDB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error {
 	if m.UpdateGameScheduleCheckedFunc != nil {
 		return m.UpdateGameScheduleCheckedFunc(ctx, eventID, expectedVersion, stored, updated)
+	}
+	return nil
+}
+
+func (m *mockDB) OverridePlayoffSidesChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error {
+	if m.OverridePlayoffSidesCheckedFunc != nil {
+		return m.OverridePlayoffSidesCheckedFunc(ctx, eventID, expectedVersion, stored, updated)
 	}
 	return nil
 }

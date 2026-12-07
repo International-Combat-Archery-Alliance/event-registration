@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -367,25 +366,28 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 		// the version to this value, so no later generation can ever reuse an
 		// abandoned revision's staged rows.
 		NewRevision:   event.Version + 1,
-		NewLastGameNo: lastGameNoFor(schedule.games, event.LastGameNo),
+		NewLastGameNo: games.LastGameNoFor(schedule.Games, event.LastGameNo),
+	}
+	if err := job.Validate(event.Version); err != nil {
+		return a.generateErrorResponse(span, logger, err), nil
 	}
 	if err := a.db.BeginQualifyingWrite(ctx, event.ID, event.Version, job); err != nil {
 		return a.generateErrorResponse(span, logger, err), nil
 	}
-	if err := a.db.StageQualifyingGames(ctx, event.ID, job, schedule.games); err != nil {
+	if err := a.db.StageQualifyingGames(ctx, event.ID, job, schedule.Games); err != nil {
 		return a.generateErrorResponse(span, logger, err), nil
 	}
 	if err := a.db.CommitQualifyingWrite(ctx, event.ID, job); err != nil {
 		return a.generateErrorResponse(span, logger, err), nil
 	}
-	for i := range schedule.games {
-		schedule.games[i].Revision = job.NewRevision
+	for i := range schedule.Games {
+		schedule.Games[i].Revision = job.NewRevision
 	}
 
 	// The response is the event's new active schedule, not just a diff. The
 	// target revision is self-contained: it includes preserved results and
 	// any carried Swiss rounds.
-	all := scheduleOrder(schedule.games)
+	all := games.ScheduleOrder(schedule.Games)
 
 	names := a.teamNames(ctx, teamIDsInGames(all))
 
@@ -408,166 +410,35 @@ func (a *API) PostEventsV1EventIdGamesGenerate(ctx context.Context, request Post
 	return PostEventsV1EventIdGamesGenerate200JSONResponse{Games: resp}, nil
 }
 
-// generatedSchedule is the fully validated next active revision: the complete
-// set of QUALIFYING rows that will be staged under the new revision. It is
-// self-contained, so preserved results and carried Swiss rounds are included
-// as rows rather than left behind in the old revision.
-type generatedSchedule struct {
-	games []games.Game
-}
-
-// scheduleOrder returns games in schedule order: QUALIFYING before PLAYOFF,
-// then round, then seq.
-func scheduleOrder(in []games.Game) []games.Game {
-	out := append([]games.Game(nil), in...)
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Phase != out[j].Phase {
-			return out[i].Phase == games.GamePhaseQualifying
-		}
-		if out[i].Round != out[j].Round {
-			return out[i].Round < out[j].Round
-		}
-		return out[i].Seq < out[j].Seq
-	})
-	return out
-}
-
-func (a *API) buildSchedule(ctx context.Context, eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, next int, order games.TiebreakOrder, format *games.MatchFormat) (generatedSchedule, error) {
+// buildSchedule maps the transport request onto the core generation use case.
+// The competitive policy lives in games.PlanQualifyingGeneration; this adapter
+// only fetches the team names Swiss pairing needs and shapes errors.
+func (a *API) buildSchedule(ctx context.Context, eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, next int, order games.TiebreakOrder, format *games.MatchFormat) (games.GeneratedQualifyingSchedule, error) {
+	req := games.QualifyingGenerationRequest{
+		Mirror:  body.Mirror != nil && *body.Mirror,
+		Round:   body.Round,
+		Replace: replaceRequested(body),
+	}
+	var names map[string]string
 	switch body.Format {
 	case ROUNDROBIN:
-		if body.Round != nil {
-			return generatedSchedule{}, errRoundAppliesToSwissOnly
-		}
-		return buildRoundRobin(eventID, body, existing, confirmed, next, format)
+		req.Format = games.QualifyingRoundRobin
 	case SWISS:
-		if body.Mirror != nil && *body.Mirror {
-			return generatedSchedule{}, errMirrorAppliesToRoundRobinOnly
-		}
-		names, err := a.strictTeamNames(ctx, confirmed)
-		if err != nil {
-			return generatedSchedule{}, err
-		}
-		return buildSwiss(ctx, eventID, body, existing, confirmed, names, next, order, format)
+		req.Format = games.QualifyingSwiss
 	default:
-		return generatedSchedule{}, errUnknownFormat
+		return games.GeneratedQualifyingSchedule{}, games.NewInvalidScheduleError("unknown format", nil)
 	}
-}
-
-var (
-	errRoundAppliesToSwissOnly       = &conflictError{msg: "Round applies to Swiss only", badRequest: true}
-	errMirrorAppliesToRoundRobinOnly = &conflictError{msg: "Mirror applies to round robin only", badRequest: true}
-	errUnknownFormat                 = &conflictError{msg: "Unknown format", badRequest: true}
-)
-
-// buildRoundRobin regenerates the whole qualifying schedule. Recorded
-// results are never dropped: a generated game whose slot holds the same
-// pairing is preserved as-is, and the preserved row is staged into the new
-// revision. A different pairing at that slot means the regenerated field
-// disagrees with what was played, so the request is refused (the admin can
-// retract the result first).
-func buildRoundRobin(eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, next int, format *games.MatchFormat) (generatedSchedule, error) {
-	if len(existing) > 0 && !replaceRequested(body) {
-		return generatedSchedule{}, &conflictError{msg: "Games already exist; pass replace to regenerate"}
+	if err := req.Validate(); err != nil {
+		return games.GeneratedQualifyingSchedule{}, err
 	}
-	if replaceRequested(body) {
-		if err := rejectLiveQualifyingGames(existing, nil); err != nil {
-			return generatedSchedule{}, err
+	if req.Format == games.QualifyingSwiss {
+		fetched, err := a.strictTeamNames(ctx, confirmed)
+		if err != nil {
+			return games.GeneratedQualifyingSchedule{}, err
 		}
+		names = fetched
 	}
-
-	mirror := body.Mirror != nil && *body.Mirror
-	generated, err := games.GenerateRoundRobin(eventID, confirmed, mirror)
-	if err != nil {
-		return generatedSchedule{}, err
-	}
-	generated, preserved, err := preserveRecordedResults(generated, existing, nil)
-	if err != nil {
-		return generatedSchedule{}, err
-	}
-	minted, err := mintGameNos(generated, next)
-	if err != nil {
-		return generatedSchedule{}, err
-	}
-	applyMatchFormat(minted, format)
-
-	// The new revision must contain the preserved results too: after commit
-	// the old active revision is no longer visible.
-	target := make([]games.Game, 0, len(minted)+len(preserved))
-	target = append(target, minted...)
-	target = append(target, preserved...)
-	return generatedSchedule{games: target}, nil
-}
-
-func buildSwiss(ctx context.Context, eventID uuid.UUID, body GenerateRequest, existing []games.Game, confirmed []uuid.UUID, names map[string]string, next int, order games.TiebreakOrder, format *games.MatchFormat) (generatedSchedule, error) {
-	max := maxRound(existing)
-	round := max + 1
-	if body.Round != nil {
-		round = *body.Round
-	}
-	if replaceRequested(body) {
-		if err := rejectLiveQualifyingGames(existing, &round); err != nil {
-			return generatedSchedule{}, err
-		}
-	}
-
-	prior := qualifyingGames(existing)
-	if replaceRequested(body) {
-		prior = qualifyingGamesWithoutRound(existing, round)
-	} else if body.Round != nil && round != max+1 {
-		if round <= max {
-			return generatedSchedule{}, &conflictError{msg: "Swiss round already generated"}
-		}
-		return generatedSchedule{}, &conflictError{msg: fmt.Sprintf("Swiss rounds must be generated in order; next round is %d", max+1)}
-	}
-
-	generated, err := games.GenerateSwissRound(ctx, eventID, confirmed, names, prior, round, order)
-	if err != nil {
-		return generatedSchedule{}, err
-	}
-	// Recorded results in the regenerated round are part of the round, not
-	// input to its pairing (only prior rounds feed standings): keep a result
-	// whose slot still holds the same pairing, refuse a mismatch, and carry
-	// any recorded result at a non-generated slot in this round forward.
-	generated, preserved, err := preserveRecordedResults(generated, existing, &round)
-	if err != nil {
-		return generatedSchedule{}, err
-	}
-	minted, err := mintGameNos(generated, next)
-	if err != nil {
-		return generatedSchedule{}, err
-	}
-	applyMatchFormat(minted, format)
-
-	// The target revision carries every qualifying row that must remain
-	// visible (prior rounds, or the rounds around a replaced one) plus the
-	// preserved results and the newly minted rows.
-	target := make([]games.Game, 0, len(prior)+len(minted)+len(preserved))
-	target = append(target, prior...)
-	target = append(target, minted...)
-	target = append(target, preserved...)
-	return generatedSchedule{games: target}, nil
-}
-
-// lastGameNoFor returns the monotonic high-water mark the commit installs:
-// the previous mark, or the largest game number in the target revision if it
-// already carries higher preserved numbers.
-func lastGameNoFor(target []games.Game, previous int) int {
-	last := previous
-	for _, g := range target {
-		if g.GameNo > last {
-			last = g.GameNo
-		}
-	}
-	return last
-}
-
-// applyMatchFormat sets the requested display format on newly minted rows.
-// Carried Swiss rounds and preserved results are not touched: their recorded
-// format belongs to the existing row, not to this request.
-func applyMatchFormat(list []games.Game, format *games.MatchFormat) {
-	for i := range list {
-		list[i].MatchFormat = format
-	}
+	return games.PlanQualifyingGeneration(ctx, eventID, req, existing, confirmed, names, next, order, format)
 }
 
 func (a *API) generateErrorResponse(span trace.Span, logger *slog.Logger, err error) PostEventsV1EventIdGamesGenerateResponseObject {
@@ -621,188 +492,6 @@ func replaceRequested(body GenerateRequest) bool {
 // high-water mark. Mints are exact because LastGameNo never moves backwards.
 func nextGameNo(lastGameNo int) int {
 	return lastGameNo + 1
-}
-
-func mintGameNos(generated []games.Game, next int) ([]games.Game, error) {
-	out := make([]games.Game, 0, len(generated))
-	for _, g := range generated {
-		if next > games.MaxGameNo {
-			return nil, games.NewInvalidScheduleError(fmt.Sprintf("no game numbers remain (max %d)", games.MaxGameNo), nil)
-		}
-		g.GameNo = next
-		next++
-		out = append(out, g)
-	}
-	return out, nil
-}
-
-// rejectLiveQualifyingGames is the regeneration preflight: a replace must not
-// supersede the active revision while a game is being played. A nil round
-// scans every QUALIFYING game (round robin); a round limits the scan to that
-// Swiss round. It runs before BeginQualifyingWrite and before any staging.
-func rejectLiveQualifyingGames(existing []games.Game, round *int) error {
-	for _, g := range existing {
-		if g.Phase != games.GamePhaseQualifying {
-			continue
-		}
-		if round != nil && g.Round != *round {
-			continue
-		}
-		if g.Status == games.GameStatusInProgress {
-			return &conflictError{msg: fmt.Sprintf(
-				"Game %d is still live; finish or retract it before regenerating", g.GameNo)}
-		}
-	}
-	return nil
-}
-
-// qualifyingGames returns the active QUALIFYING rows a new revision must
-// carry forward. PLAYOFF rows live outside the revision and are never part of
-// a qualifying target.
-func qualifyingGames(existing []games.Game) []games.Game {
-	out := make([]games.Game, 0, len(existing))
-	for _, g := range existing {
-		if g.Phase == games.GamePhaseQualifying {
-			out = append(out, g)
-		}
-	}
-	return out
-}
-
-func qualifyingGamesWithoutRound(existing []games.Game, round int) []games.Game {
-	out := make([]games.Game, 0, len(existing))
-	for _, g := range existing {
-		if g.Phase == games.GamePhaseQualifying && g.Round != round {
-			out = append(out, g)
-		}
-	}
-	return out
-}
-
-// preserveRecordedResults splits a generated schedule around recorded results.
-// A generated game whose (round, seq) slot holds a result with the same
-// pairing is dropped from the generated set and returned in preserved (the
-// result already settles that game). A different pairing at the same slot
-// means the regenerated schedule disagrees with what was actually played, so
-// the request is refused before any staging. Every recorded result in scope is
-// preserved exactly once: results at slots the generator did not produce are
-// carried forward too. A non-nil round limits the scope to one Swiss round,
-// because other rounds are already carried by the target's prior games.
-func preserveRecordedResults(generated, existing []games.Game, round *int) (remaining, preserved []games.Game, err error) {
-	type slot struct{ round, seq int }
-	results := map[slot]games.Game{}
-	for _, g := range existing {
-		if g.Phase != games.GamePhaseQualifying || !isResultStatus(g.Status) {
-			continue
-		}
-		if round != nil && g.Round != *round {
-			continue
-		}
-		key := slot{g.Round, g.Seq}
-		if _, exists := results[key]; exists {
-			return nil, nil, &conflictError{msg: fmt.Sprintf(
-				"Two recorded results occupy round %d position %d; resolve the duplicate before regenerating",
-				g.Round, g.Seq,
-			)}
-		}
-		results[key] = g
-	}
-	if len(results) == 0 {
-		return generated, nil, nil
-	}
-
-	matched := make(map[slot]bool, len(results))
-	out := make([]games.Game, 0, len(generated))
-	for _, g := range generated {
-		key := slot{g.Round, g.Seq}
-		existingResult, ok := results[key]
-		if !ok {
-			out = append(out, g)
-			continue
-		}
-		if samePairing(g, existingResult) {
-			preserved = append(preserved, existingResult)
-			matched[key] = true
-			continue
-		}
-		return nil, nil, &conflictError{msg: fmt.Sprintf(
-			"A recorded result occupies round %d position %d with a different pairing; retract that result via the result endpoint before regenerating",
-			g.Round, g.Seq,
-		)}
-	}
-
-	unmatched := make([]games.Game, 0, len(results))
-	for key, result := range results {
-		if !matched[key] {
-			unmatched = append(unmatched, result)
-		}
-	}
-	sort.SliceStable(unmatched, func(i, j int) bool {
-		if unmatched[i].Round != unmatched[j].Round {
-			return unmatched[i].Round < unmatched[j].Round
-		}
-		if unmatched[i].Seq != unmatched[j].Seq {
-			return unmatched[i].Seq < unmatched[j].Seq
-		}
-		return unmatched[i].GameNo < unmatched[j].GameNo
-	})
-	// A preserved result outside the generated slots must not reintroduce a
-	// pairing the remaining generated rows already schedule. There is no safe
-	// way to keep both without rewriting the round-robin algorithm.
-	for _, result := range unmatched {
-		for _, g := range out {
-			if samePairing(g, result) {
-				return nil, nil, &conflictError{msg: fmt.Sprintf(
-					"A recorded result at round %d position %d pairs the same teams as a generated game; retract that result before regenerating",
-					result.Round, result.Seq,
-				)}
-			}
-		}
-	}
-	preserved = append(preserved, unmatched...)
-	sort.SliceStable(preserved, func(i, j int) bool {
-		if preserved[i].Round != preserved[j].Round {
-			return preserved[i].Round < preserved[j].Round
-		}
-		if preserved[i].Seq != preserved[j].Seq {
-			return preserved[i].Seq < preserved[j].Seq
-		}
-		return preserved[i].GameNo < preserved[j].GameNo
-	})
-	return out, preserved, nil
-}
-
-func samePairing(a, b games.Game) bool {
-	if !a.SideA.Real() || !a.SideB.Real() || !b.SideA.Real() || !b.SideB.Real() {
-		return false
-	}
-	return unorderedPairKey(*a.SideA.TeamID, *a.SideB.TeamID) == unorderedPairKey(*b.SideA.TeamID, *b.SideB.TeamID)
-}
-
-func unorderedPairKey(a, b uuid.UUID) string {
-	if a.String() < b.String() {
-		return a.String() + "|" + b.String()
-	}
-	return b.String() + "|" + a.String()
-}
-
-func isResultStatus(status games.GameStatus) bool {
-	switch status {
-	case games.GameStatusCompleted, games.GameStatusForfeit, games.GameStatusDoubleForfeit:
-		return true
-	default:
-		return false
-	}
-}
-
-func maxRound(existing []games.Game) int {
-	max := 0
-	for _, g := range existing {
-		if g.Round > max {
-			max = g.Round
-		}
-	}
-	return max
 }
 
 func (a *API) PostEventsV1EventIdGames(ctx context.Context, request PostEventsV1EventIdGamesRequestObject) (PostEventsV1EventIdGamesResponseObject, error) {
@@ -983,13 +672,9 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 			Message: "Only SCHEDULED games can be edited",
 		}, nil
 	}
-	if stored.Phase == games.GamePhasePlayoff &&
-		(!sideInputMatches(stored.SideA, request.Body.SideA) || !sideInputMatches(stored.SideB, request.Body.SideB)) {
-		return PutEventsV1EventIdGamesGameNo409JSONResponse{
-			Code:    Conflict,
-			Message: "Playoff sides are server-owned; only schedule metadata can be edited",
-		}, nil
-	}
+	sidesChanged := stored.Phase == games.GamePhasePlayoff &&
+		(!sideInputMatches(stored.SideA, request.Body.SideA) ||
+			!sideInputMatches(stored.SideB, request.Body.SideB))
 	if request.Body.Version != stored.Version {
 		return PutEventsV1EventIdGamesGameNo409JSONResponse{
 			Code:    Conflict,
@@ -1011,12 +696,22 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 		if err := a.requireConfirmedSides(ctx, event.ID, updated.SideA, updated.SideB); err != nil {
 			return a.scheduleEditErrorResponse(span, logger, err), nil
 		}
+	} else if sidesChanged {
+		overridden, err := a.applyPlayoffSideOverride(ctx, event.ID, stored, updated, *request.Body)
+		if err != nil {
+			return a.scheduleEditErrorResponse(span, logger, err), nil
+		}
+		updated = overridden
 	}
 
 	// The edit folds the schedule guard and the row rewrite (including a key
 	// move) into one transaction, so an edit cannot land on a version another
 	// writer already replaced.
-	if err := a.db.UpdateGameScheduleChecked(ctx, event.ID, event.Version, stored, updated); err != nil {
+	if sidesChanged {
+		if err := a.db.OverridePlayoffSidesChecked(ctx, event.ID, event.Version, stored, updated); err != nil {
+			return a.scheduleEditErrorResponse(span, logger, err), nil
+		}
+	} else if err := a.db.UpdateGameScheduleChecked(ctx, event.ID, event.Version, stored, updated); err != nil {
 		return a.scheduleEditErrorResponse(span, logger, err), nil
 	}
 
@@ -1033,6 +728,44 @@ func (a *API) PutEventsV1EventIdGamesGameNo(ctx context.Context, request PutEven
 	}
 
 	return PutEventsV1EventIdGamesGameNo200JSONResponse{Game: respGame}, nil
+}
+
+// applyPlayoffSideOverride loads the frozen inputs and delegates the bracket
+// policy to games.PlanPlayoffSideOverride. Downstream games are read
+// consistently so a result committed before this read cannot be hidden by
+// lagging replication; the event Version CAS then closes the race with a
+// result that commits after this read.
+func (a *API) applyPlayoffSideOverride(ctx context.Context, eventID uuid.UUID, stored, updated games.Game, body GameScheduleRequest) (games.Game, error) {
+	// The request schema requires both sides, but a missing/null side is
+	// indistinguishable after decoding. Reject the destructive case where a
+	// fully-populated game would be wiped by a metadata-only client. Clearing
+	// both sides intentionally is still possible one side at a time.
+	if body.SideA.TeamId == nil && body.SideB.TeamId == nil &&
+		stored.SideA.Real() && stored.SideB.Real() {
+		return games.Game{}, &conflictError{
+			msg:        "both playoff sides were empty; send the current teams or clear one side at a time",
+			badRequest: true,
+		}
+	}
+
+	snapshot, ok, err := a.db.GetBracketSnapshot(ctx, eventID)
+	if err != nil {
+		return games.Game{}, err
+	}
+	if !ok {
+		return games.Game{}, &conflictError{msg: "Playoff bracket snapshot is missing"}
+	}
+
+	all, err := a.db.ListGamesForEventConsistent(ctx, eventID)
+	if err != nil {
+		return games.Game{}, err
+	}
+
+	edits := games.PlayoffSideEdits{
+		SideA: games.PlayoffSideEdit{TeamID: body.SideA.TeamId},
+		SideB: games.PlayoffSideEdit{TeamID: body.SideB.TeamId},
+	}
+	return games.PlanPlayoffSideOverride(snapshot, all, stored, updated, edits)
 }
 
 func (a *API) scheduleEditErrorResponse(span trace.Span, logger *slog.Logger, err error) PutEventsV1EventIdGamesGameNoResponseObject {
@@ -1386,6 +1119,8 @@ func gameErrorStatusWithSlotMessage(err error, slotOccupiedMessage string) (int,
 		case games.REASON_PLAYOFF_FIELD_UNAVAILABLE:
 			return http.StatusConflict, gameErr.Message
 		case games.REASON_RESULT_LOCKED:
+			return http.StatusConflict, gameErr.Message
+		case games.REASON_GENERATION_CONFLICT:
 			return http.StatusConflict, gameErr.Message
 		case games.REASON_VERSION_CONFLICT:
 			return http.StatusConflict, "Concurrent schedule change; refetch and retry"

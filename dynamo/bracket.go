@@ -178,25 +178,11 @@ func (d *DB) ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVers
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	if snapshot.EventID != eventID {
-		return games.NewInvalidScheduleError("bracket snapshot event does not match the bracket event", nil)
-	}
-	if snapshot.Version != expectedVersion+1 {
-		return games.NewInvalidScheduleError("bracket snapshot version must be the committed event version", nil)
-	}
 	if expectedPhase != events.EventPhaseQualifying && expectedPhase != events.EventPhasePlayoffs {
 		return games.NewInvalidScheduleError("bracket generation requires the event to be QUALIFYING or PLAYOFFS", nil)
 	}
-	if err := games.ValidateBracket(bracket); err != nil {
+	if err := games.ValidateBracketCommit(eventID, expectedVersion, snapshot, bracket); err != nil {
 		return err
-	}
-	for _, game := range bracket {
-		if game.EventID != eventID {
-			return games.NewInvalidScheduleError("bracket game belongs to a different event", nil)
-		}
-		if err := game.Validate(); err != nil {
-			return err
-		}
 	}
 
 	existing, err := d.queryGamePartition(ctx, gamePK(eventID, games.GamePhasePlayoff, 0), true)
@@ -228,7 +214,7 @@ func (d *DB) ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVers
 				"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
 				"SK": &types.AttributeValueMemberS{Value: eventSK(eventID)},
 			},
-			UpdateExpression:          aws.String("SET #phase = :playoffs, Version = Version + :one, LastGameNo = :lastGameNo REMOVE PendingQualifyingWrite"),
+			UpdateExpression:          aws.String(eventMutationUpdate([]string{"#phase = :playoffs", "LastGameNo = :lastGameNo"}, nil, false)),
 			ConditionExpression:       cond.Condition(),
 			ExpressionAttributeNames:  names,
 			ExpressionAttributeValues: values,

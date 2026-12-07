@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -127,57 +126,15 @@ func (a *API) PostEventsV1EventIdPlayoffsGenerate(ctx context.Context, request P
 	}
 	standings := games.ComputeStandings(existing, games.StandingTeams(participations), names, order)
 	rankedStanding, ranked := rankedQualifying(standings)
-	seeds, err := games.TrimPlayoffSeeds(ranked, fieldSize)
+	snapshot, bracket, lastGameNo, err := games.PlanBracketGeneration(
+		event.ID, event.Version, rankedStanding, ranked, fieldSize, event.LastGameNo, format)
 	if err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
 
-	bracket, err := games.GenerateSingleElimination(event.ID, seeds)
-	if err != nil {
+	if err := games.ValidateBracketCommit(event.ID, event.Version, snapshot, bracket); err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
-	for i := range bracket {
-		bracket[i].MatchFormat = format
-	}
-	// Validate the generated graph before persisting it: a malformed graph
-	// would poison every later result and bracket read.
-	if err := games.ValidateBracket(bracket); err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Generated an invalid playoff bracket", "error", err)
-
-		return PostEventsV1EventIdPlayoffsGenerate500JSONResponse{
-			Code:    InternalError,
-			Message: "Failed to generate playoff bracket",
-		}, nil
-	}
-
-	next := nextGameNo(event.LastGameNo)
-	if next+len(bracket)-1 > games.MaxGameNo {
-		return PostEventsV1EventIdPlayoffsGenerate400JSONResponse{
-			Code:    InvalidBody,
-			Message: fmt.Sprintf("No game numbers remain (max %d)", games.MaxGameNo),
-		}, nil
-	}
-	for i := range bracket {
-		bracket[i].GameNo = next + i
-	}
-	lastGameNo := next + len(bracket) - 1
-
-	snapshot := games.BracketSnapshot{
-		EventID:    event.ID,
-		Version:    event.Version + 1,
-		Qualifying: rankedStanding,
-		Seeds:      make([]games.BracketSeed, 0, len(seeds)),
-	}
-	for i, teamID := range seeds {
-		snapshot.Seeds = append(snapshot.Seeds, games.BracketSeed{
-			TeamID:         teamID,
-			Seed:           i + 1,
-			QualifyingRank: ranked[i].QualifyingRank,
-		})
-	}
-
 	if err := a.db.ReplaceBracket(ctx, event.ID, event.Version, phase, snapshot, lastGameNo, bracket); err != nil {
 		return a.playoffGenerateErrorResponse(span, logger, err), nil
 	}
@@ -269,8 +226,11 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 	if finalized {
 		// Official placement comes only from the frozen final record once the
 		// event is FINALIZED; bracket rows and the seed snapshot are no longer
-		// authoritative for placement.
-		if len(playoff) > 0 {
+		// authoritative for placement. A finalized playoff event always has a
+		// champion, so use that instead of the live row list: those rows are
+		// eventually consistent and a lagging read must not hide placement. A
+		// qualifying-only finalized event has no champion and stays empty.
+		if len(playoff) > 0 || champion != nil {
 			final, ok, err := a.db.GetFinalStandings(ctx, request.EventId)
 			if err != nil {
 				span.RecordError(err)
@@ -306,7 +266,7 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 			}, nil
 		}
 		if ok {
-			ranked := snapshotRanked(snapshot)
+			ranked := games.SnapshotRankedTeams(snapshot)
 			places, err := games.ComputePlacement(playoff, ranked)
 			if err != nil {
 				// A structurally valid bracket whose placement cannot be
@@ -492,32 +452,13 @@ func (a *API) GetEventsV1EventIdBracketProjection(ctx context.Context, request G
 // frozen snapshot) and the ID/rank form placement needs.
 func rankedQualifying(standings []games.TeamStanding) ([]games.TeamStanding, []games.RankedTeam) {
 	rankedStanding := make([]games.TeamStanding, 0, len(standings))
-	ranked := make([]games.RankedTeam, 0, len(standings))
 	for _, standing := range standings {
 		if standing.DNS {
 			continue
 		}
 		rankedStanding = append(rankedStanding, standing)
-		ranked = append(ranked, games.RankedTeam{
-			TeamID:         standing.TeamID,
-			QualifyingRank: standing.QualifyingRank,
-		})
 	}
-	return rankedStanding, ranked
-}
-
-func snapshotRanked(snapshot games.BracketSnapshot) []games.RankedTeam {
-	ranked := make([]games.RankedTeam, 0, len(snapshot.Qualifying))
-	for _, standing := range snapshot.Qualifying {
-		if standing.DNS {
-			continue
-		}
-		ranked = append(ranked, games.RankedTeam{
-			TeamID:         standing.TeamID,
-			QualifyingRank: standing.QualifyingRank,
-		})
-	}
-	return ranked
+	return rankedStanding, games.RankedTeamsFromStandings(rankedStanding)
 }
 
 // finalStandingsPlacements turns the frozen official record into bracket

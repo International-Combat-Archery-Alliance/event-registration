@@ -26,6 +26,13 @@ func (p EventPhase) Valid() bool {
 	}
 }
 
+// RequiresFinalStandings reports whether a created event must carry the frozen
+// official record. A direct FINALIZED create is the backfill path and has no
+// history to derive, so it stores an empty snapshot.
+func (e Event) RequiresFinalStandings() bool {
+	return e.Phase.NormalizeDefault() == EventPhaseFinalized
+}
+
 // NormalizeDefault returns p, or SETUP when p is empty (the interpretation of
 // pre-phase rows).
 func (p EventPhase) NormalizeDefault() EventPhase {

@@ -319,6 +319,11 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	}
 
 	if finalStandings != nil {
+		if err := ValidateFinalizeCommit(updatedEvent, existingEvent.Version, existingPhase, *finalStandings); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
 		err = repo.FinalizeEvent(ctx, updatedEvent, existingEvent.Version, existingPhase, *finalStandings)
 	} else {
 		err = repo.UpdateEvent(ctx, updatedEvent)
@@ -330,6 +335,25 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	}
 
 	return updatedEvent, nil
+}
+
+// ValidateFinalizeCommit checks the shape of the atomic finalize transaction:
+// the snapshot belongs to this event, the event is the next finalized version,
+// and the phase being finalized is one that can produce an official record.
+func ValidateFinalizeCommit(event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error {
+	if standings.EventID != event.ID {
+		return NewFinalizePreconditionError("final standings event does not match the finalized event", nil)
+	}
+	if event.Version != expectedVersion+1 {
+		return NewFinalizePreconditionError("finalized event version must be the next version", nil)
+	}
+	if event.Phase != EventPhaseFinalized {
+		return NewFinalizePreconditionError("finalized event must carry the FINALIZED phase", nil)
+	}
+	if expectedPhase != EventPhaseQualifying && expectedPhase != EventPhasePlayoffs {
+		return NewFinalizePreconditionError("only QUALIFYING or PLAYOFFS events can be finalized", nil)
+	}
+	return nil
 }
 
 // validateFinalizePrecondition refuses locking an event whose schedule is not

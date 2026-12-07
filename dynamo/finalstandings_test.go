@@ -522,3 +522,107 @@ func resolveDynamoBracket(t *testing.T, bracket []games.Game) {
 	require.NoError(t, games.ValidateBracket(bracket))
 	require.True(t, games.BracketResolved(bracket))
 }
+
+// A result committed between finalize's read and its write must win: the
+// finalize CAS is the event Version, and every result write bumps it.
+func TestFinalizeRaceWithQualifyingResult(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+
+	eventID := uuid.New()
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+	createActiveGames(t, ctx, eventID, []games.Game{
+		testGame(eventID, 1, games.GamePhaseQualifying, 1, 1),
+	})
+
+	// Finalize reads the event and authoritative games at this version.
+	stale, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	staleGames, err := db.ListGamesForEventConsistent(ctx, eventID)
+	require.NoError(t, err)
+	require.Len(t, staleGames, 1)
+
+	// A result lands after that read and bumps the event version.
+	result := activeGame(t, ctx, eventID, 1)
+	result.Status = games.GameStatusCompleted
+	result.ScoreA, result.ScoreB = ptrInt(9), ptrInt(4)
+	result.Version++
+	require.NoError(t, db.UpdateGameChecked(ctx, eventID, result))
+
+	afterResult, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	assert.Equal(t, stale.Version+1, afterResult.Version)
+
+	finalized := stale
+	finalized.Phase = events.EventPhaseFinalized
+	finalized.Version = stale.Version + 1
+	standings := games.FinalStandings{EventID: eventID, Entries: []games.FinalTeamStanding{}}
+	err = db.FinalizeEvent(ctx, finalized, stale.Version, events.EventPhaseQualifying, standings)
+	require.Error(t, err)
+	var eventErr *events.Error
+	require.ErrorAs(t, err, &eventErr)
+	assert.Equal(t, events.REASON_VERSION_CONFLICT, eventErr.Reason)
+
+	after, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	assert.Equal(t, events.EventPhaseQualifying, after.Phase)
+	assert.Equal(t, afterResult.Version, after.Version)
+
+	gotResult, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, games.GameStatusCompleted, gotResult.Status, "the racing result survives")
+
+	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	require.NoError(t, err)
+	assert.False(t, ok, "a failed finalize writes no snapshot")
+}
+
+func TestFinalizeRaceWithPlayoffResult(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+
+	eventID := uuid.New()
+	seedGameEvent(t, ctx, eventID, events.EventPhasePlayoffs)
+	createActiveGames(t, ctx, eventID, []games.Game{
+		testGame(eventID, 1, games.GamePhasePlayoff, 1, 1),
+	})
+
+	stale, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	staleGames, err := db.ListGamesForEventConsistent(ctx, eventID)
+	require.NoError(t, err)
+	require.Len(t, staleGames, 1)
+
+	result := activeGame(t, ctx, eventID, 1)
+	result.Status = games.GameStatusCompleted
+	result.ScoreA, result.ScoreB = ptrInt(6), ptrInt(2)
+	result.Version++
+	require.NoError(t, db.UpdateGameResultAdvancing(ctx, eventID, result, nil, games.ChampionChange{}))
+
+	afterResult, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	assert.Equal(t, stale.Version+1, afterResult.Version)
+
+	finalized := stale
+	finalized.Phase = events.EventPhaseFinalized
+	finalized.Version = stale.Version + 1
+	standings := games.FinalStandings{EventID: eventID, Entries: []games.FinalTeamStanding{}}
+	err = db.FinalizeEvent(ctx, finalized, stale.Version, events.EventPhasePlayoffs, standings)
+	require.Error(t, err)
+	var eventErr *events.Error
+	require.ErrorAs(t, err, &eventErr)
+	assert.Equal(t, events.REASON_VERSION_CONFLICT, eventErr.Reason)
+
+	after, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	assert.Equal(t, events.EventPhasePlayoffs, after.Phase)
+	assert.Equal(t, afterResult.Version, after.Version)
+
+	gotResult, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, games.GameStatusCompleted, gotResult.Status, "the racing result survives")
+
+	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	require.NoError(t, err)
+	assert.False(t, ok, "a failed finalize writes no snapshot")
+}

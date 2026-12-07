@@ -141,17 +141,8 @@ func (d *DB) FinalizeEvent(ctx context.Context, event events.Event, expectedVers
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	if standings.EventID != event.ID {
-		return events.NewFinalizePreconditionError("final standings event does not match the finalized event", nil)
-	}
-	if event.Version != expectedVersion+1 {
-		return events.NewFinalizePreconditionError("finalized event version must be the next version", nil)
-	}
-	if event.Phase != events.EventPhaseFinalized {
-		return events.NewFinalizePreconditionError("finalized event must carry the FINALIZED phase", nil)
-	}
-	if expectedPhase != events.EventPhaseQualifying && expectedPhase != events.EventPhasePlayoffs {
-		return events.NewFinalizePreconditionError("only QUALIFYING or PLAYOFFS events can be finalized", nil)
+	if err := events.ValidateFinalizeCommit(event, expectedVersion, expectedPhase, standings); err != nil {
+		return err
 	}
 
 	item, err := attributevalue.MarshalMap(newEventDynamo(event))

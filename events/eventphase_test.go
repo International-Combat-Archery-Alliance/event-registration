@@ -66,6 +66,14 @@ func TestAllowedTransition(t *testing.T) {
 	})
 }
 
+func TestRequiresFinalStandings(t *testing.T) {
+	assert.False(t, Event{}.RequiresFinalStandings(), "empty phase is SETUP")
+	assert.False(t, Event{Phase: EventPhaseSetup}.RequiresFinalStandings())
+	assert.False(t, Event{Phase: EventPhaseQualifying}.RequiresFinalStandings())
+	assert.False(t, Event{Phase: EventPhasePlayoffs}.RequiresFinalStandings())
+	assert.True(t, Event{Phase: EventPhaseFinalized}.RequiresFinalStandings())
+}
+
 func TestAllowedPatchTransition(t *testing.T) {
 	assert.True(t, AllowedPatchTransition(EventPhaseSetup, EventPhaseQualifying))
 	assert.True(t, AllowedPatchTransition(EventPhaseQualifying, EventPhaseFinalized))

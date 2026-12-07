@@ -347,7 +347,7 @@ func (d *DB) CreateEvent(ctx context.Context, event events.Event) error {
 	// derive, so it writes an explicit empty snapshot in the same
 	// transaction: official reads then have a frozen record and never fall
 	// back to mutable recomputation.
-	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
+	if event.RequiresFinalStandings() {
 		snapshotItem, err := attributevalue.MarshalMap(newFinalStandingsDynamo(games.FinalStandings{EventID: event.ID}))
 		if err != nil {
 			return events.NewFailedToTranslateToDBModelError("Failed to convert final standings to DynamoDB", err)

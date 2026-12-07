@@ -216,6 +216,47 @@ type PendingQualifyingWrite struct {
 	NewLastGameNo int
 }
 
+// Validate enforces the revision write-model rules at the core boundary. The
+// expectedVersion is the event version the generation read; NewRevision is
+// allocated from that namespace so an abandoned revision can never be reused.
+func (p PendingQualifyingWrite) Validate(expectedVersion int) error {
+	if p.JobID == uuid.Nil {
+		return NewInvalidScheduleError("qualifying generation requires a job id", nil)
+	}
+	if p.BaseRevision < 0 {
+		return NewInvalidScheduleError("qualifying generation base revision cannot be negative", nil)
+	}
+	if p.NewRevision <= p.BaseRevision {
+		return NewInvalidScheduleError("qualifying generation must allocate a newer revision", nil)
+	}
+	if p.NewRevision != expectedVersion+1 {
+		return NewInvalidScheduleError("qualifying generation revision must be the next event version", nil)
+	}
+	if p.NewLastGameNo < 0 {
+		return NewInvalidScheduleError("qualifying generation LastGameNo cannot be negative", nil)
+	}
+	return nil
+}
+
+// ValidateQualifyingStage checks the complete target revision before any
+// chunk is written. Staged rows are always QUALIFYING rows of this event;
+// accepting a PLAYOFF row would make it visible through the
+// revision-independent playoff partition before commit.
+func ValidateQualifyingStage(eventID uuid.UUID, gameList []Game) error {
+	for _, game := range gameList {
+		if game.EventID != eventID {
+			return NewInvalidScheduleError("staged game belongs to a different event", nil)
+		}
+		if game.Phase != GamePhaseQualifying {
+			return NewInvalidGamePhaseError("only QUALIFYING games can be staged", nil)
+		}
+		if err := game.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Repository is the persistence port for games. ListGamesForEvent returns
 // QUALIFYING games before PLAYOFF games: 'P' < 'Q' lexically, so the
 // implementation must order phases explicitly rather than relying on key
@@ -278,6 +319,13 @@ type Repository interface {
 	// Version. When the edit moves the row's (round, seq) key, the old row is
 	// removed in the same write and the destination must be empty.
 	UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated Game) error
+
+	// OverridePlayoffSidesChecked applies the admin escape hatch to a
+	// SCHEDULED bracket row. It preserves round/seq and feeder links, allows
+	// real or TBD sides to change, and requires the event to still be
+	// PLAYOFFS at expectedVersion. Snapshot qualification is checked by the
+	// caller before this write.
+	OverridePlayoffSidesChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated Game) error
 
 	// UpdateGameChecked writes a qualifying result. It requires the event to
 	// still be QUALIFYING and based on game.Revision, clears any pending
@@ -541,6 +589,62 @@ func ValidateScheduleUpdate(stored, updated Game) error {
 		stored.PrevAOutcome != updated.PrevAOutcome ||
 		stored.PrevBOutcome != updated.PrevBOutcome {
 		return NewInvalidScheduleError("playoff feeder links are server-owned", nil)
+	}
+	return nil
+}
+
+// ValidatePlayoffSideOverride is the admin escape hatch for a bracket row.
+// It preserves the graph identity and the scheduled state, but allows a real
+// or TBD side to change. System bye sides are immutable, and an admin cannot
+// create a bye. Snapshot membership and seed/rank assignment are checked by
+// the API, which owns the frozen qualifying list.
+func ValidatePlayoffSideOverride(stored, updated Game) error {
+	if stored.ID != updated.ID || stored.EventID != updated.EventID ||
+		stored.GameNo != updated.GameNo || stored.Phase != updated.Phase ||
+		stored.Revision != updated.Revision {
+		return NewInvalidScheduleError("playoff side override must preserve game identity", nil)
+	}
+	if stored.Status != GameStatusScheduled || updated.Status != GameStatusScheduled {
+		return NewVersionConflictError(fmt.Sprintf("Game %d is not SCHEDULED and cannot be edited", stored.GameNo), nil)
+	}
+	if updated.Version != stored.Version+1 {
+		return NewInvalidScheduleError("playoff side override must advance the game version by one", nil)
+	}
+	if stored.Round != updated.Round || stored.Seq != updated.Seq {
+		return NewInvalidScheduleError("playoff round and position are server-owned", nil)
+	}
+	if !sameUUIDPtr(stored.NextGameID, updated.NextGameID) ||
+		!sameSlotPtr(stored.NextGameSlot, updated.NextGameSlot) ||
+		!sameUUIDPtr(stored.LoserNextGameID, updated.LoserNextGameID) ||
+		!sameSlotPtr(stored.LoserNextGameSlot, updated.LoserNextGameSlot) ||
+		!sameUUIDPtr(stored.PrevAID, updated.PrevAID) ||
+		!sameUUIDPtr(stored.PrevBID, updated.PrevBID) ||
+		stored.PrevAOutcome != updated.PrevAOutcome ||
+		stored.PrevBOutcome != updated.PrevBOutcome {
+		return NewInvalidScheduleError("playoff feeder links are server-owned", nil)
+	}
+	if err := validateOverridableSide(stored.SideA, updated.SideA); err != nil {
+		return err
+	}
+	if err := validateOverridableSide(stored.SideB, updated.SideB); err != nil {
+		return err
+	}
+	if updated.SideA.Real() && updated.SideB.Real() &&
+		*updated.SideA.TeamID == *updated.SideB.TeamID {
+		return NewInvalidScheduleError("playoff sides must be distinct teams", nil)
+	}
+	return updated.Validate()
+}
+
+func validateOverridableSide(stored, updated Side) error {
+	if stored.IsBye {
+		if !updated.IsBye || updated.TeamID != nil {
+			return NewInvalidScheduleError("playoff bye sides cannot be overridden", nil)
+		}
+		return nil
+	}
+	if updated.IsBye {
+		return NewInvalidScheduleError("playoff sides cannot be turned into byes", nil)
 	}
 	return nil
 }

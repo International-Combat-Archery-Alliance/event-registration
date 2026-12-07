@@ -22,6 +22,7 @@ const (
 	REASON_QUALIFYING_LOCKED               ErrorReason = "QUALIFYING_LOCKED"
 	REASON_PLAYOFF_FIELD_UNAVAILABLE       ErrorReason = "PLAYOFF_FIELD_UNAVAILABLE"
 	REASON_RESULT_LOCKED                   ErrorReason = "RESULT_LOCKED"
+	REASON_GENERATION_CONFLICT             ErrorReason = "GENERATION_CONFLICT"
 	REASON_FINAL_STANDINGS                 ErrorReason = "FINAL_STANDINGS"
 	REASON_VERSION_CONFLICT                ErrorReason = "VERSION_CONFLICT"
 	REASON_TIMEOUT                         ErrorReason = "TIMEOUT"
@@ -136,6 +137,12 @@ func NewPlayoffFieldUnavailableError(message string, cause error) *Error {
 // game blocks the requested result change.
 func NewResultLockedError(message string, cause error) *Error {
 	return newGameError(REASON_RESULT_LOCKED, message, cause)
+}
+
+// NewGenerationConflictError reports a generation request that conflicts with
+// the current schedule state but is not a malformed request.
+func NewGenerationConflictError(message string) *Error {
+	return newGameError(REASON_GENERATION_CONFLICT, message, nil)
 }
 
 // NewFinalStandingsError reports that the official final record cannot be

@@ -177,7 +177,7 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 	// concurrent generate/edit/finalize cannot keep operating on the old
 	// roster snapshot. The condition also freezes the roster once the event
 	// reaches PLAYOFFS.
-	eventItem := d.eventScheduleUpdate(participation.EventID, eventRosterCondition(expectedEventVersion), "SET Version = Version + :one REMOVE PendingQualifyingWrite", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(participation.EventID, eventRosterCondition(expectedEventVersion), eventMutationUpdate(nil, nil, false), map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -356,7 +356,7 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 	participationExpr := exprMustBuild(expression.NewBuilder().
 		WithCondition(expression.Name("PK").AttributeExists()))
 
-	eventItem := d.eventScheduleUpdate(eventID, eventRosterCondition(expectedEventVersion), "SET Version = Version + :one REMOVE PendingQualifyingWrite", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(eventID, eventRosterCondition(expectedEventVersion), eventMutationUpdate(nil, nil, false), map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 

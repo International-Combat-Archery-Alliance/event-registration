@@ -419,6 +419,77 @@ func TestGetBracketWithoutSnapshotHasNoPlacement(t *testing.T) {
 	}
 }
 
+func TestGetBracketFinalizedPlacementIgnoresLiveRows(t *testing.T) {
+	eventID := uuid.New()
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	_, snapshot := resolvedThreeTeamBracket(t, eventID, a, b, c)
+	champion := a
+	one, two, three := 1, 2, 3
+	final := games.FinalStandings{
+		EventID: eventID,
+		Entries: []games.FinalTeamStanding{
+			{TeamID: a, TeamName: "Alpha", Placement: &one, QualifyingRank: 1},
+			{TeamID: b, TeamName: "Bravo", Placement: &two, QualifyingRank: 2},
+			{TeamID: c, TeamName: "Charlie", Placement: &three, QualifyingRank: 3},
+		},
+	}
+
+	t.Run("bracket event with no live rows", func(t *testing.T) {
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{ID: eventID, Version: 4, Phase: events.EventPhaseFinalized, ChampionTeamID: &champion}, nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+				return nil, nil
+			},
+			GetBracketSnapshotFunc: func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error) {
+				return snapshot, true, nil
+			},
+			GetFinalStandingsFunc: func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error) {
+				return final, true, nil
+			},
+			GetTeamFunc: testTeamNames(),
+		}
+
+		resp, err := gamesTestAPI(mock).GetEventsV1EventIdBracket(gamesCtx(), GetEventsV1EventIdBracketRequestObject{EventId: eventID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdBracket200JSONResponse:
+			require.NotNil(t, r.ChampionTeamId)
+			assert.Equal(t, a, *r.ChampionTeamId)
+			require.Len(t, r.Placement, 3)
+			assert.Equal(t, a, r.Placement[0].TeamId)
+			assert.Equal(t, 1, r.Placement[0].Placement)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("qualifying-only finalized event stays empty", func(t *testing.T) {
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{ID: eventID, Version: 4, Phase: events.EventPhaseFinalized}, nil
+			},
+			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+				return nil, nil
+			},
+			GetFinalStandingsFunc: func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error) {
+				return final, true, nil
+			},
+			GetTeamFunc: testTeamNames(),
+		}
+
+		resp, err := gamesTestAPI(mock).GetEventsV1EventIdBracket(gamesCtx(), GetEventsV1EventIdBracketRequestObject{EventId: eventID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdBracket200JSONResponse:
+			assert.Empty(t, r.Placement)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+}
+
 func TestGetBracketUnknownEvent(t *testing.T) {
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {

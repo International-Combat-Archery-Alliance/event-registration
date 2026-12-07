@@ -229,6 +229,41 @@ func TestGetEventTeams(t *testing.T) {
 		}
 	})
 
+	t.Run("public response scrubs roster and captain identity", func(t *testing.T) {
+		teamData := seedTeam(teamA)
+		captain := uuid.New()
+		teamData.CaptainPlayerID = &captain
+		participation := teams.Participation{
+			EventID: eventID, TeamID: teamA, Status: teams.ParticipationStatusConfirmed,
+			RosterSnapshot: []uuid.UUID{uuid.New(), uuid.New()}, RosterSizeAtEvent: 2, Version: 1,
+		}
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return seedEvent(eventID), nil
+			},
+			ListParticipationsForEventFunc: func(ctx context.Context, id uuid.UUID) ([]teams.Participation, error) {
+				return []teams.Participation{participation}, nil
+			},
+			GetTeamFunc: func(ctx context.Context, id uuid.UUID) (teams.Team, error) {
+				return teamData, nil
+			},
+		}
+		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+
+		resp, err := api.GetEventsV1EventIdTeams(ctxWithLogger(context.Background(), noopLogger),
+			GetEventsV1EventIdTeamsRequestObject{EventId: eventID})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1EventIdTeams200JSONResponse:
+			require.Len(t, r.Teams, 1)
+			assert.Nil(t, r.Teams[0].Participation.RosterSnapshot)
+			assert.Zero(t, r.Teams[0].Participation.RosterSizeAtEvent)
+			assert.Nil(t, r.Teams[0].Team.CaptainPlayerId)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
 	t.Run("missing event returns 404", func(t *testing.T) {
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {

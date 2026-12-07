@@ -256,15 +256,20 @@ func StandingTeams(participations []teams.Participation) []StandingTeam {
 // ComputeRankedQualifying derives the ranked qualifying order, excluding DNS
 // participants.
 func ComputeRankedQualifying(allGames []Game, participants []StandingTeam, names map[string]string, order TiebreakOrder) []RankedTeam {
-	standings := ComputeStandings(allGames, participants, names, order)
+	return RankedTeamsFromStandings(ComputeStandings(allGames, participants, names, order))
+}
+
+// RankedTeamsFromStandings projects placed standings into the ID/rank form
+// bracket generation and placement use, dropping DNS entries.
+func RankedTeamsFromStandings(standings []TeamStanding) []RankedTeam {
 	ranked := make([]RankedTeam, 0, len(standings))
-	for _, s := range standings {
-		if s.DNS {
+	for _, standing := range standings {
+		if standing.DNS {
 			continue
 		}
 		ranked = append(ranked, RankedTeam{
-			TeamID:         s.TeamID,
-			QualifyingRank: s.QualifyingRank,
+			TeamID:         standing.TeamID,
+			QualifyingRank: standing.QualifyingRank,
 		})
 	}
 	return ranked

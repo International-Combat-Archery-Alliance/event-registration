@@ -75,7 +75,7 @@ func BuildFinalStandings(
 				playoff = append(playoff, game)
 			}
 		}
-		places, err := ComputePlacement(playoff, snapshotRankedTeams(*bracket))
+		places, err := ComputePlacement(playoff, SnapshotRankedTeams(*bracket))
 		if err != nil {
 			return FinalStandings{}, NewFinalStandingsError("failed to compute bracket placement", err)
 		}
@@ -190,9 +190,9 @@ func frozenQualifyingRanks(snapshot BracketSnapshot) (map[uuid.UUID]int, error) 
 	return ranks, nil
 }
 
-// snapshotRankedTeams returns the ranked qualifying order frozen by a bracket
+// SnapshotRankedTeams returns the ranked qualifying order frozen by a bracket
 // commit, dropping DNS entries exactly as generation did.
-func snapshotRankedTeams(snapshot BracketSnapshot) []RankedTeam {
+func SnapshotRankedTeams(snapshot BracketSnapshot) []RankedTeam {
 	ranked := make([]RankedTeam, 0, len(snapshot.Qualifying))
 	for _, standing := range snapshot.Qualifying {
 		if standing.DNS {

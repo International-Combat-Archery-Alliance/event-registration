@@ -517,6 +517,24 @@ func (d *DB) conditionCheckEvent(eventID uuid.UUID, condition expression.Conditi
 	}
 }
 
+// eventMutationUpdate is the single owner of the event-write concurrency
+// protocol: every accepted competitive write bumps the event Version and (by
+// default) clears any pending qualifying generation. The finalize/result race
+// depends on this bump, so it must not be re-typed per write method.
+func eventMutationUpdate(extraSet, extraRemove []string, keepPending bool) string {
+	set := append([]string{}, extraSet...)
+	set = append(set, "Version = Version + :one")
+	remove := append([]string{}, extraRemove...)
+	if !keepPending {
+		remove = append(remove, "PendingQualifyingWrite")
+	}
+	parts := []string{"SET " + strings.Join(set, ", ")}
+	if len(remove) > 0 {
+		parts = append(parts, "REMOVE "+strings.Join(remove, ", "))
+	}
+	return strings.Join(parts, " ")
+}
+
 func (d *DB) eventScheduleUpdate(eventID uuid.UUID, condition expression.ConditionBuilder, update string, values map[string]types.AttributeValue) types.TransactWriteItem {
 	cond := exprMustBuild(expression.NewBuilder().WithCondition(condition))
 	for k, v := range cond.Values() {
@@ -643,20 +661,14 @@ func (d *DB) BeginQualifyingWrite(ctx context.Context, eventID uuid.UUID, expect
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	if pending.JobID == uuid.Nil {
-		return games.NewInvalidScheduleError("qualifying generation requires a job id", nil)
-	}
-	if pending.NewRevision <= pending.BaseRevision {
-		return games.NewInvalidScheduleError("qualifying generation must allocate a newer revision", nil)
-	}
-	if pending.NewRevision != expectedVersion+1 {
-		return games.NewInvalidScheduleError("qualifying generation revision must be the next event version", nil)
+	if err := pending.Validate(expectedVersion); err != nil {
+		return err
 	}
 
 	condition := expression.Name("Version").Equal(expression.Value(expectedVersion)).
 		And(expression.Name("Phase").Equal(expression.Value(string(events.EventPhaseQualifying)))).
 		And(activeQualifyingRevisionCondition(pending.BaseRevision))
-	update := "SET PendingQualifyingWrite = :pending, Version = Version + :one"
+	update := eventMutationUpdate([]string{"PendingQualifyingWrite = :pending"}, nil, true)
 	item := d.eventScheduleUpdate(eventID, condition, update, map[string]types.AttributeValue{
 		":pending": pendingQualifyingWriteAttribute(pending),
 		":one":     &types.AttributeValueMemberN{Value: "1"},
@@ -693,19 +705,9 @@ func (d *DB) stageQualifyingGames(ctx context.Context, eventID uuid.UUID, pendin
 	}
 
 	// Validate the whole target before the first transaction: a malformed row
-	// must never leave earlier chunks staged. Staged rows are always
-	// QUALIFYING rows of this event; accepting a PLAYOFF row would make it
-	// visible through the revision-independent playoff partition before commit.
-	for _, game := range gameList {
-		if game.EventID != eventID {
-			return games.NewInvalidScheduleError("staged game belongs to a different event", nil)
-		}
-		if game.Phase != games.GamePhaseQualifying {
-			return games.NewInvalidGamePhaseError("only QUALIFYING games can be staged", nil)
-		}
-		if err := game.Validate(); err != nil {
-			return err
-		}
+	// must never leave earlier chunks staged.
+	if err := games.ValidateQualifyingStage(eventID, gameList); err != nil {
+		return err
 	}
 
 	condition := pendingQualifyingWriteCondition(pending).
@@ -786,7 +788,8 @@ func (d *DB) CommitQualifyingWrite(ctx context.Context, eventID uuid.UUID, pendi
 		And(expression.Name("Phase").Equal(expression.Value(string(events.EventPhaseQualifying)))).
 		And(expression.Name("LastGameNo").AttributeNotExists().
 			Or(expression.Name("LastGameNo").LessThanEqual(expression.Value(pending.NewLastGameNo))))
-	update := "SET ActiveQualifyingRevision = :newRevision, LastGameNo = :newLastGameNo, Version = Version + :one REMOVE PendingQualifyingWrite"
+	update := eventMutationUpdate(
+		[]string{"ActiveQualifyingRevision = :newRevision", "LastGameNo = :newLastGameNo"}, nil, false)
 	item := d.eventScheduleUpdate(eventID, condition, update, map[string]types.AttributeValue{
 		":newRevision":   &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", pending.NewRevision)},
 		":newLastGameNo": &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", pending.NewLastGameNo)},
@@ -828,7 +831,7 @@ func (d *DB) CreateScheduledGame(ctx context.Context, eventID uuid.UUID, expecte
 	condition := scheduleConditionForPhase(expectedVersion, game.Phase, game.Revision).
 		And(expression.Name("LastGameNo").AttributeNotExists().
 			Or(expression.Name("LastGameNo").LessThan(expression.Value(game.GameNo))))
-	update := "SET Version = Version + :one, LastGameNo = :gameNo REMOVE PendingQualifyingWrite"
+	update := eventMutationUpdate([]string{"LastGameNo = :gameNo"}, nil, false)
 	eventItem := d.eventScheduleUpdate(eventID, condition, update, map[string]types.AttributeValue{
 		":one":    &types.AttributeValueMemberN{Value: "1"},
 		":gameNo": &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", game.GameNo)},
@@ -883,7 +886,7 @@ func (d *DB) DeleteScheduledGame(ctx context.Context, eventID uuid.UUID, expecte
 		return games.NewVersionConflictError(fmt.Sprintf("Game %d holds a result and cannot be deleted", game.GameNo), nil)
 	}
 
-	update := "SET Version = Version + :one REMOVE PendingQualifyingWrite"
+	update := eventMutationUpdate(nil, nil, false)
 	eventItem := d.eventScheduleUpdate(eventID, scheduleConditionForPhase(expectedVersion, game.Phase, game.Revision), update, map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
@@ -941,7 +944,7 @@ func (d *DB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, e
 		return err
 	}
 
-	update := "SET Version = Version + :one REMOVE PendingQualifyingWrite"
+	update := eventMutationUpdate(nil, nil, false)
 	eventItem := d.eventScheduleUpdate(eventID, scheduleConditionForPhase(expectedVersion, stored.Phase, stored.Revision), update, map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
@@ -1013,6 +1016,76 @@ func (d *DB) UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, e
 			default:
 				return games.NewFailedToWriteError("Game schedule transaction failed", err)
 			}
+		}
+		return err
+	}
+	return nil
+}
+
+// OverridePlayoffSidesChecked applies the admin side override to a SCHEDULED
+// bracket row. The event phase/version guard is the same as a schedule write;
+// the row condition additionally pins the row Version, GameNo, phase, and
+// SCHEDULED state so a concurrent result or regeneration loses.
+func (d *DB) OverridePlayoffSidesChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	if stored.EventID != eventID {
+		return games.NewInvalidScheduleError("playoff side override event does not match the game event", nil)
+	}
+	if err := games.ValidatePlayoffSideOverride(stored, updated); err != nil {
+		return err
+	}
+	if err := updated.Validate(); err != nil {
+		return err
+	}
+
+	item, err := attributevalue.MarshalMap(newGameDynamo(updated))
+	if err != nil {
+		return games.NewFailedToTranslateToDBModelError("Failed to convert Game to gameDynamo", err)
+	}
+
+	eventItem := d.eventScheduleUpdate(
+		eventID,
+		scheduleConditionForPhase(expectedVersion, games.GamePhasePlayoff, stored.Revision),
+		eventMutationUpdate(nil, nil, false),
+		map[string]types.AttributeValue{
+			":one": &types.AttributeValueMemberN{Value: "1"},
+		},
+	)
+
+	putExpr := exprMustBuild(expression.NewBuilder().WithCondition(
+		existingEntityVersionConditional(updated.Version).
+			And(expression.Name("GameNo").Equal(expression.Value(updated.GameNo))).
+			And(expression.Name("Status").Equal(expression.Value(string(games.GameStatusScheduled)))).
+			And(expression.Name("Phase").Equal(expression.Value(string(games.GamePhasePlayoff)))),
+	))
+
+	transactItems := []types.TransactWriteItem{
+		eventItem,
+		{
+			Put: &types.Put{
+				TableName:                 aws.String(d.tableName),
+				Item:                      item,
+				ConditionExpression:       putExpr.Condition(),
+				ExpressionAttributeNames:  putExpr.Names(),
+				ExpressionAttributeValues: putExpr.Values(),
+			},
+		},
+	}
+
+	if err := d.writeGameTransaction(ctx, transactItems); err != nil {
+		var canceled *types.TransactionCanceledException
+		if errors.As(err, &canceled) {
+			reasons := canceled.CancellationReasons
+			if cancellationConflict(reasons, 0) {
+				return d.scheduleWriteConflict(ctx, eventID, stored.Phase, err,
+					games.NewVersionConflictError(fmt.Sprintf("Event %q schedule changed concurrently", eventID), err))
+			}
+			if cancellationFailed(reasons, 1) {
+				return games.NewVersionConflictError(fmt.Sprintf("Game %d changed concurrently or is no longer SCHEDULED", updated.GameNo), err)
+			}
+			return games.NewFailedToWriteError("Playoff side override transaction failed", err)
 		}
 		return err
 	}
@@ -1170,12 +1243,12 @@ func (d *DB) UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, g
 	values := map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	}
-	update := "SET Version = Version + :one REMOVE PendingQualifyingWrite"
+	update := eventMutationUpdate(nil, nil, false)
 	if champion.Set != nil {
-		update = "SET ChampionTeamID = :champion, Version = Version + :one REMOVE PendingQualifyingWrite"
+		update = eventMutationUpdate([]string{"ChampionTeamID = :champion"}, nil, false)
 		values[":champion"] = &types.AttributeValueMemberS{Value: champion.Set.String()}
 	} else if champion.Clear {
-		update = "REMOVE ChampionTeamID, PendingQualifyingWrite ADD Version :one"
+		update = eventMutationUpdate(nil, []string{"ChampionTeamID"}, false)
 	}
 	transactItems := make([]types.TransactWriteItem, 0, len(advances)+2)
 	transactItems = append(transactItems, d.eventScheduleUpdate(eventID, eventCondition, update, values))
@@ -1270,7 +1343,7 @@ func (d *DB) UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game game
 	eventCondition := expression.Name("PK").AttributeExists().
 		And(expression.Name("Phase").Equal(expression.Value(string(events.EventPhaseQualifying)))).
 		And(activeQualifyingRevisionCondition(game.Revision))
-	eventItem := d.eventScheduleUpdate(eventID, eventCondition, "SET Version = Version + :one REMOVE PendingQualifyingWrite", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(eventID, eventCondition, eventMutationUpdate(nil, nil, false), map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -1345,7 +1418,7 @@ func (d *DB) UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, exp
 	}
 
 	eventItem := d.eventScheduleUpdate(eventID, scheduleConditionForPhase(expectedVersion, game.Phase, game.Revision),
-		"SET Version = Version + :one REMOVE PendingQualifyingWrite", map[string]types.AttributeValue{
+		eventMutationUpdate(nil, nil, false), map[string]types.AttributeValue{
 			":one": &types.AttributeValueMemberN{Value: "1"},
 		})
 
