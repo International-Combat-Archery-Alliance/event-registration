@@ -47,7 +47,7 @@ type teamHistoryResultDynamo struct {
 	PA        int
 	Placement int
 	// TODO(INT-62 wave 2): persist Draws/GP/Placed/FinalizeGeneration;
-	// finalize stamping (INT-61) owns the write path.
+	// finalize stamping owns the write path.
 }
 
 func participationPK(eventID uuid.UUID) string {
@@ -163,7 +163,7 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 	// concurrent generate/edit/finalize cannot keep operating on the old
 	// roster snapshot. The condition also re-checks FINALIZED inside the
 	// transaction.
-	eventItem := d.eventScheduleUpdate(participation.EventID, eventScheduleCondition(expectedEventVersion), "SET Version = Version + :one", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(participation.EventID, eventScheduleCondition(expectedEventVersion).And(qualifyingUnlockedCondition()), "SET Version = Version + :one", map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -195,6 +195,10 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
 			if cancellationFailed(reasons, 2) {
+				if d.playoffMarkerSet(ctx, participation.EventID) {
+					return teams.NewQualifyingLockedError(
+						fmt.Sprintf("Event %q qualifying field is locked once a playoff bracket exists", participation.EventID), err)
+				}
 				return teams.NewVersionConflictError(
 					fmt.Sprintf("Event %q participation changed concurrently", participation.EventID), err)
 			}
@@ -250,6 +254,14 @@ func (d *DB) GetParticipation(ctx context.Context, eventID, teamID uuid.UUID) (t
 }
 
 func (d *DB) ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+	return d.listParticipationsForEvent(ctx, eventID, false)
+}
+
+func (d *DB) ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
+	return d.listParticipationsForEvent(ctx, eventID, true)
+}
+
+func (d *DB) listParticipationsForEvent(ctx context.Context, eventID uuid.UUID, consistent bool) ([]teams.Participation, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
@@ -267,6 +279,7 @@ func (d *DB) ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) 
 	for {
 		out, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
 			TableName:                 aws.String(d.tableName),
+			ConsistentRead:            aws.Bool(consistent),
 			KeyConditionExpression:    expr.KeyCondition(),
 			ExpressionAttributeNames:  expr.Names(),
 			ExpressionAttributeValues: expr.Values(),
@@ -326,7 +339,7 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 	participationExpr := exprMustBuild(expression.NewBuilder().
 		WithCondition(expression.Name("PK").AttributeExists()))
 
-	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedEventVersion), "SET Version = Version + :one", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedEventVersion).And(qualifyingUnlockedCondition()), "SET Version = Version + :one", map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -359,6 +372,10 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 					fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err)
 			}
 			if cancellationFailed(reasons, 2) {
+				if d.playoffMarkerSet(ctx, eventID) {
+					return teams.NewQualifyingLockedError(
+						fmt.Sprintf("Event %q qualifying field is locked once a playoff bracket exists", eventID), err)
+				}
 				return teams.NewVersionConflictError(
 					fmt.Sprintf("Event %q participation changed concurrently", eventID), err)
 			}

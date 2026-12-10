@@ -332,6 +332,13 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 			games:   nil,
 			message: "no games",
 		},
+		{
+			name: "cancelled playoff game blocks",
+			games: []games.Game{
+				{EventID: eventID, GameNo: 8, Status: games.GameStatusCancelled, Phase: games.GamePhasePlayoff},
+			},
+			message: "game 8 (CANCELLED)",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

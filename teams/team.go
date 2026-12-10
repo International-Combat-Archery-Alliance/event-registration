@@ -100,20 +100,22 @@ type Repository interface {
 	// UpdateTeam applies an optimistic update, moving the name reservation
 	// when the team's name changes.
 	UpdateTeam(ctx context.Context, team Team, previousName string, expectedVersion int) (Team, error)
-	// ListTeams pages the name-sorted team directory (GSI1). Cursors are
-	// opaque and come from a previous ListTeams response.
+	// ListTeams pages the name-sorted team directory. Cursors are opaque and
+	// come from a previous ListTeams response.
 	ListTeams(ctx context.Context, limit int32, cursor *string) (GetTeamsResponse, error)
-	// SeedParticipation creates a CONFIRMED participation row plus its
-	// team-history row in one transaction (MVP admin seed, INT-51).
+	// SeedParticipation creates a CONFIRMED participation and its team
+	// history (MVP admin seed).
 	SeedParticipation(ctx context.Context, participation Participation, history TeamHistory, expectedEventVersion int) error
 	GetParticipation(ctx context.Context, eventID, teamID uuid.UUID) (Participation, error)
-	// ListParticipationsForEvent returns every participation row for an
-	// event (any status); callers filter to CONFIRMED.
+	// ListParticipationsForEvent returns every participation for an event
+	// (any status); callers filter to CONFIRMED.
 	ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) ([]Participation, error)
-	// RemoveParticipation deletes a participation row and its team-history
-	// row in one transaction. A missing participation row is reported as
-	// PARTICIPATION_DOES_NOT_EXIST.
+	// RemoveParticipation removes a participation and its team history. A
+	// missing participation is reported as PARTICIPATION_DOES_NOT_EXIST.
 	RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error
+	// ListParticipationsForEventConsistent is the strongly-consistent read
+	// used by playoff generation after the bracket marker epoch is granted.
+	ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]Participation, error)
 }
 
 // GetTeamsResponse is one page of the name-sorted team directory.

@@ -86,12 +86,42 @@ func (s GameSlot) Valid() bool {
 	return s == GameSlotA || s == GameSlotB
 }
 
+// GameFeedOutcome says which outcome of a feeder game fills a consumer's
+// slot. The zero value means WINNER.
+type GameFeedOutcome string
+
+const (
+	GameFeedWinner GameFeedOutcome = "WINNER"
+	GameFeedLoser  GameFeedOutcome = "LOSER"
+)
+
+// Valid reports whether o is an explicit feed outcome. The zero value is not
+// explicit; use OrWinner to resolve it to its default meaning.
+func (o GameFeedOutcome) Valid() bool {
+	return o == GameFeedWinner || o == GameFeedLoser
+}
+
+// OrWinner resolves the zero value to WINNER and returns every other value
+// unchanged.
+func (o GameFeedOutcome) OrWinner() GameFeedOutcome {
+	if o == "" {
+		return GameFeedWinner
+	}
+	return o
+}
+
 // Side is one participant in a game. A bye side carries no team; a playoff
 // side may be undetermined (no team, not a bye) until its feeder games
-// resolve.
+// resolve. AdvancedFrom records the feeder game that auto-filled the side; a
+// nil value means the side was set manually by an admin (or is still TBD).
 type Side struct {
-	TeamID *uuid.UUID
-	IsBye  bool
+	TeamID       *uuid.UUID
+	IsBye        bool
+	AdvancedFrom *uuid.UUID
+	// Seed is the team's original playoff seed, carried through advancement
+	// so the public bracket can show it on later-round sides. Nil outside
+	// PLAYOFF games and for TBD/byes.
+	Seed *int
 }
 
 // Real reports whether the side is an actual participating team.
@@ -99,108 +129,196 @@ func (s Side) Real() bool {
 	return !s.IsBye && s.TeamID != nil
 }
 
+// MatchFormat carries optional, display-oriented match rules for a single
+// game. The structured fields cover the common case (a score target and a
+// clock cap); Notes is the escape hatch for tournament-specific rules such as
+// how a time-limit tie is resolved.
+type MatchFormat struct {
+	TargetScore      *int
+	TimeLimitSeconds *int
+	Notes            *string
+}
+
+const matchFormatNotesMaxLength = 500
+
+// Validate checks the optional match-format fields.
+func (m MatchFormat) Validate() error {
+	if m.TargetScore != nil && *m.TargetScore < 1 {
+		return NewInvalidGameResultError("match format target score must be at least 1", nil)
+	}
+	if m.TimeLimitSeconds != nil && *m.TimeLimitSeconds < 1 {
+		return NewInvalidGameResultError("match format time limit must be at least 1 second", nil)
+	}
+	if m.Notes != nil && len(*m.Notes) > matchFormatNotesMaxLength {
+		return NewInvalidGameResultError(fmt.Sprintf("match format notes must be at most %d characters", matchFormatNotesMaxLength), nil)
+	}
+	return nil
+}
+
+// Empty reports whether the format carries no information.
+func (m MatchFormat) Empty() bool {
+	return m.TargetScore == nil && m.TimeLimitSeconds == nil && m.Notes == nil
+}
+
+// MaxGameNo caps the per-event game-number domain.
+const MaxGameNo = 9999
+
 // Game is a single scheduled contest within an event (RFC-0002 §3).
 // GameNo is the per-event, admin-facing identifier: minted from the event's
 // LastGameNo high-water mark at creation and never renumbered or recycled.
-// ID stays the internal item identity.
+// ID is the internal identity.
 type Game struct {
-	ID           uuid.UUID
-	EventID      uuid.UUID
-	GameNo       int
-	Phase        GamePhase
-	Round        int
-	Seq          int
-	Status       GameStatus
-	SideA        Side
-	SideB        Side
-	ScoreA       *int
-	ScoreB       *int
-	ForfeitSide  *GameSlot
-	NextGameID   *uuid.UUID
-	NextGameSlot *GameSlot
-	PrevAID      *uuid.UUID
-	PrevBID      *uuid.UUID
-	Notes        *string
-	StartTime    *time.Time
-	Version      int
+	ID                uuid.UUID
+	EventID           uuid.UUID
+	GameNo            int
+	Phase             GamePhase
+	Round             int
+	Seq               int
+	Status            GameStatus
+	SideA             Side
+	SideB             Side
+	ScoreA            *int
+	ScoreB            *int
+	ForfeitSide       *GameSlot
+	NextGameID        *uuid.UUID
+	NextGameSlot      *GameSlot
+	LoserNextGameID   *uuid.UUID
+	LoserNextGameSlot *GameSlot
+	PrevAID           *uuid.UUID
+	PrevBID           *uuid.UUID
+	PrevAOutcome      GameFeedOutcome
+	PrevBOutcome      GameFeedOutcome
+	Notes             *string
+	MatchFormat       *MatchFormat
+	StartTime         *time.Time
+	Version           int
 }
 
 // Repository is the persistence port for games. ListGamesForEvent returns
-// QUALIFYING games before PLAYOFF games: 'P' < 'Q' lexically, so the adapter
-// must order phases explicitly rather than relying on key order.
+// QUALIFYING games before PLAYOFF games: 'P' < 'Q' lexically, so the
+// implementation must order phases explicitly rather than relying on key
+// order.
 //
-// Concurrent schedule writes are serialized by the EVENT item's Version:
-// every method that changes the schedule takes the event version it read and
-// flips it inside the same transaction as the row write (or, for a generated
-// batch, before the batch). A writer whose read is stale fails the condition
-// instead of minting over it.
+// Concurrent schedule writes are serialized by the event's Version: every
+// method that changes the schedule takes the event version it read and
+// advances it together with the row write (or, for a generated batch, before
+// the batch). A writer whose read is stale fails the condition instead of
+// minting over it.
 type Repository interface {
 	GetGameByNumber(ctx context.Context, eventID uuid.UUID, gameNo int) (Game, error)
 	ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]Game, error)
 
+	// ListGamesForEventConsistent reads with strong consistency. Playoff
+	// generation uses it to re-derive the seed standings after the bracket
+	// marker is granted, so a qualifying result committed just before the
+	// marker is never missed by a weaker read.
+	ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]Game, error)
+
 	// BeginScheduleWrite is the epoch grant for a multi-step schedule write
-	// (generate): it increments the EVENT item's ScheduleGeneration and
-	// Version only when the event still carries expectedVersion and is not
-	// FINALIZED. It returns the new event Version, which later steps of the
-	// same write pass as their epoch. It writes no games, so a read taken
-	// after a successful grant cannot be raced by another schedule writer
-	// without that writer invalidating this epoch.
+	// (generate): it advances ScheduleGeneration and Version only when the
+	// event still carries expectedVersion and is not FINALIZED. It returns
+	// the new event Version, which later steps of the same write pass as
+	// their epoch. It writes no games, so a read taken after a successful
+	// grant cannot be raced by another schedule writer without that writer
+	// invalidating this epoch.
 	BeginScheduleWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
 
-	// ReserveGameNumbers advances the EVENT item's LastGameNo high-water mark
-	// to lastGameNo (never backwards) and increments Version when
-	// expectedVersion still matches. Mints are exact and never recycled after
-	// a delete. Returns the new event Version.
+	// BeginPlayoffWrite is the epoch grant for generating a playoff bracket.
+	// It sets PlayoffGeneration (permanently locking the qualifying field),
+	// advances Version and ScheduleGeneration, and requires expectedVersion
+	// to still be current and the event not FINALIZED. It returns the new
+	// event Version. Once the marker exists, no qualifying schedule write can
+	// pass its precondition.
+	BeginPlayoffWrite(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error)
+
+	// AbortPlayoffWrite clears the playoff marker after a generation failure
+	// that occurred before the bracket was fully written. It is best-effort:
+	// an already-cleared or finalized event is left alone. A retry after a
+	// partial write sweeps the unplayed rows and regenerates the bracket.
+	AbortPlayoffWrite(ctx context.Context, eventID uuid.UUID) error
+
+	// ReserveGameNumbers advances the event's LastGameNo high-water mark to
+	// lastGameNo (never backwards) and advances Version when expectedVersion
+	// still matches. Mints are exact and never recycled after a delete.
+	// Returns the new event Version.
 	ReserveGameNumbers(ctx context.Context, eventID uuid.UUID, expectedVersion int, lastGameNo int) (int, error)
 
-	// CreateGames writes a generated schedule in transactions of at most 100
-	// actions. Each transaction carries a ConditionCheck on the EVENT item at
-	// epochVersion (and not FINALIZED) and every put is conditional on
-	// (attribute_not_exists(Status) OR Status = SCHEDULED): a preserved
-	// result row blocks its slot instead of being overwritten. Chunks are
-	// atomic individually, not as a group, so a mid-flight result or a
-	// concurrent epoch change can leave earlier chunks written; the caller
-	// aborts and a later replace sweeps the unplayed leftovers.
+	// CreateGames writes a generated schedule. The write requires the event to
+	// still be at epochVersion and not FINALIZED, and every game may only
+	// replace a missing or SCHEDULED row: a preserved result blocks its slot
+	// instead of being overwritten. A batch is not atomic as a whole, so a
+	// mid-flight result or a concurrent epoch change can leave earlier games
+	// written; the caller aborts and a later replace sweeps the unplayed
+	// leftovers.
 	CreateGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []Game) error
 
-	// DeleteGames deletes the named unplayed games in transactions of at most
-	// 100 actions. Rows are resolved from a pre-delete read; every delete is
-	// conditional on that row's Version and on the row still being deletable
-	// (SCHEDULED/BYE/CANCELLED), and every transaction checks the EVENT item
-	// at epochVersion and not FINALIZED. A result recorded after the
-	// pre-delete read bumps the row's Version, so the first chunk touching it
-	// fails; that chunk is atomic, but earlier chunks may already have
-	// committed. Results themselves are never deleted.
+	// DeleteGames deletes the named unplayed games. Rows are resolved from a
+	// pre-delete read; every delete requires that row's Version and that the
+	// row is still deletable (SCHEDULED/BYE/CANCELLED), and the event must
+	// still be at epochVersion and not FINALIZED. A result recorded after the
+	// pre-delete read advances the row's Version, so a later delete of that
+	// row fails; earlier deletions may already have committed. Results
+	// themselves are never deleted.
 	DeleteGames(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error
 
-	// CreateScheduledGame folds the schedule guard and the row write into ONE
-	// transaction: the event update (Version CAS, FINALIZED barrier,
-	// ScheduleGeneration +1, LastGameNo = game.GameNo) and the conditional
-	// put happen together or not at all. The caller mints game.GameNo from
-	// the high-water mark it read; a concurrent schedule writer that
-	// committed first leaves that Version stale, so the whole transaction
-	// fails rather than minting a duplicate. The put requires an empty slot.
+	// CreateScheduledGame folds the schedule guard and the row write into one
+	// operation: the event update (Version CAS, FINALIZED barrier,
+	// ScheduleGeneration +1, LastGameNo = game.GameNo) and the create happen
+	// together or not at all. The caller mints game.GameNo from the
+	// high-water mark it read; a concurrent schedule writer that committed
+	// first leaves that Version stale, so the whole write fails rather than
+	// minting a duplicate. The new row requires an empty slot.
 	CreateScheduledGame(ctx context.Context, eventID uuid.UUID, expectedVersion int, game Game) error
 
-	// DeleteScheduledGame bumps the schedule generation and deletes a
-	// SCHEDULED/BYE/CANCELLED row in one transaction, conditional on the
-	// row's Version and the event's expectedVersion. Results are refused.
+	// DeleteScheduledGame advances the schedule generation and deletes a
+	// SCHEDULED/BYE/CANCELLED row together, requiring the row's Version and
+	// the event's expectedVersion. Results are refused.
 	DeleteScheduledGame(ctx context.Context, eventID uuid.UUID, expectedVersion int, game Game) error
 
-	// UpdateGameScheduleChecked bumps the schedule generation and rewrites a
-	// SCHEDULED row in one transaction, conditional on the event's
-	// expectedVersion and the row's stored Version. When the edit moves the
-	// row's (round, seq) key, the old row is deleted in the same transaction
-	// and the destination must be empty.
+	// UpdateGameScheduleChecked advances the schedule generation and rewrites
+	// a SCHEDULED row, requiring the event's expectedVersion and the row's
+	// stored Version. When the edit moves the row's (round, seq) key, the old
+	// row is removed in the same write and the destination must be empty.
 	UpdateGameScheduleChecked(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated Game) error
 
 	// UpdateGameChecked writes a game result. It does not change the
-	// schedule, so it does not bump the event Version; it carries a
-	// ConditionCheck on the EVENT item so a post-finalize edit is
-	// structurally impossible, plus Version and GameNo conditions on the
-	// row: the GameNo makes a stale result fail against a row regenerated at
-	// the same (phase, round, seq) slot, which is a different game.
+	// schedule, so it does not advance the event Version; it refuses once the
+	// event is FINALIZED and requires the row's Version and GameNo: the GameNo
+	// makes a stale result fail against a row regenerated at the same (phase,
+	// round, seq) slot, which is a different game.
 	UpdateGameChecked(ctx context.Context, eventID uuid.UUID, game Game) error
+
+	// UpdateGameFormatChecked rewrites only the display match format. It is
+	// not a schedule or result write: it does not advance the event Version or
+	// ScheduleGeneration and it is allowed for any game status. It still
+	// refuses once the event is FINALIZED, and requires the row's Version and
+	// GameNo so a concurrent edit cannot clobber a newer row.
+	UpdateGameFormatChecked(ctx context.Context, eventID uuid.UUID, game Game) error
+
+	// UpdateGameResultAdvancing writes a game result and, in the same
+	// operation, fills the winner/loser destination slots and applies the
+	// champion write. Each target row is written from the caller's fresh read
+	// (Target) and requires TargetVersion, so a downstream game edited in the
+	// meantime fails the whole write instead of being clobbered.
+	UpdateGameResultAdvancing(ctx context.Context, eventID uuid.UUID, game Game, advances []ResultAdvancement, champion ChampionChange) error
+}
+
+// ResultAdvancement is a slot fill with the target row as read by the caller
+// just before the write. TargetVersion is the target's stored version; the
+// target is written with Version advanced by one and requires TargetVersion.
+type ResultAdvancement struct {
+	Advancement
+	Target        Game
+	TargetVersion int
+}
+
+// ChampionChange describes the event-row champion write that rides along with
+// a final's result. The zero value changes nothing; Set points at the winning
+// team; Clear removes a champion retracted by a result edit. Set and Clear are
+// mutually exclusive.
+type ChampionChange struct {
+	Set   *uuid.UUID
+	Clear bool
 }
 
 // Validate checks the game's structural invariants and status-specific
@@ -212,8 +330,8 @@ func (g Game) Validate() error {
 	if !g.Status.Valid() {
 		return NewInvalidGameStatusError(fmt.Sprintf("invalid game status %q", string(g.Status)), nil)
 	}
-	if g.GameNo < 1 || g.GameNo > 9999 {
-		return NewInvalidGameResultError(fmt.Sprintf("game number must be in 1..9999, got %d", g.GameNo), nil)
+	if g.GameNo < 1 || g.GameNo > MaxGameNo {
+		return NewInvalidGameResultError(fmt.Sprintf("game number must be in 1..%d, got %d", MaxGameNo, g.GameNo), nil)
 	}
 	// Round/seq are two-digit schedule positions: game keys encode them as
 	// %02d, so values above 99 would break schedule order.
@@ -224,14 +342,59 @@ func (g Game) Validate() error {
 		if side.IsBye && side.TeamID != nil {
 			return NewInvalidGameResultError("bye side must not carry a team", nil)
 		}
+		// Advancement provenance is bracket metadata: a side auto-filled by a
+		// feeder is only meaningful in a PLAYOFF game.
+		if side.AdvancedFrom != nil && g.Phase != GamePhasePlayoff {
+			return NewInvalidGamePhaseError("side advancement provenance requires PLAYOFF phase", nil)
+		}
 	}
 	if g.ForfeitSide != nil && !g.ForfeitSide.Valid() {
 		return NewInvalidGameResultError(fmt.Sprintf("invalid forfeit side %q", string(*g.ForfeitSide)), nil)
+	}
+	if g.MatchFormat != nil {
+		if err := g.MatchFormat.Validate(); err != nil {
+			return err
+		}
 	}
 	for _, score := range []*int{g.ScoreA, g.ScoreB} {
 		if score != nil && *score < 0 {
 			return NewInvalidGameResultError("scores must not be negative", nil)
 		}
+	}
+	if g.Phase == GamePhasePlayoff &&
+		g.Status == GameStatusCompleted &&
+		g.ScoreA != nil && g.ScoreB != nil &&
+		*g.ScoreA == *g.ScoreB {
+		return NewInvalidGameResultError("playoff games cannot end in a tie", nil)
+	}
+
+	// Loser feeders and explicit feed outcomes are bracket metadata: only a
+	// PLAYOFF game can carry them. The zero outcome is the WINNER default and
+	// needs no feeder check.
+	loserPathSet := g.LoserNextGameID != nil || g.LoserNextGameSlot != nil
+	outcomeSet := g.PrevAOutcome != "" || g.PrevBOutcome != ""
+	if (loserPathSet || outcomeSet) && g.Phase != GamePhasePlayoff {
+		return NewInvalidGamePhaseError("playoff feed metadata requires PLAYOFF phase", nil)
+	}
+	if g.PrevAOutcome != "" && !g.PrevAOutcome.Valid() {
+		return NewInvalidGameResultError(fmt.Sprintf("invalid prev A feed outcome %q", string(g.PrevAOutcome)), nil)
+	}
+	if g.PrevBOutcome != "" && !g.PrevBOutcome.Valid() {
+		return NewInvalidGameResultError(fmt.Sprintf("invalid prev B feed outcome %q", string(g.PrevBOutcome)), nil)
+	}
+	if g.PrevAOutcome != "" && g.PrevAID == nil {
+		return NewInvalidGameResultError("prev A feed outcome requires a prev A game", nil)
+	}
+	if g.PrevBOutcome != "" && g.PrevBID == nil {
+		return NewInvalidGameResultError("prev B feed outcome requires a prev B game", nil)
+	}
+	if g.LoserNextGameSlot != nil && !g.LoserNextGameSlot.Valid() {
+		return NewInvalidGameResultError(fmt.Sprintf("invalid loser next slot %q", string(*g.LoserNextGameSlot)), nil)
+	}
+	// A loser advances only from a game that also advances its winner, so the
+	// winner path must be complete before a loser edge may be attached.
+	if loserPathSet && (g.NextGameID == nil || g.NextGameSlot == nil) {
+		return NewInvalidGameResultError("loser path requires a winner path", nil)
 	}
 
 	switch g.Status {

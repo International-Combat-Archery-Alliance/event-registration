@@ -922,6 +922,204 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /events/v1/{eventId}/games/{gameNo}/format:
+    put:
+      operationId: PutEventsV1EventIdGamesGameNoFormat
+      summary: Update a game's match format
+      description: Admin-only. Replaces only the display match-format metadata, without changing the schedule or result. Allowed for any game status, but refused once the event is FINALIZED.
+      security:
+        - icaaCookieAuth: [admin]
+        - icaaBearerAuth: [admin]
+      parameters:
+        - name: eventId
+          in: path
+          description: ID of the event
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 00000000-0000-0000-0000-000000000000
+        - name: gameNo
+          in: path
+          description: Per-event game number
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            example: 12
+      requestBody:
+        description: The new match format and the expected game version
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameFormatRequest'
+      responses:
+        '200':
+          description: The updated game.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - game
+                properties:
+                  game:
+                    $ref: '#/components/schemas/Game'
+        '400':
+          description: Bad request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Event or game not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Event FINALIZED or version conflict.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unknown server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /events/v1/{eventId}/playoffs/generate:
+    post:
+      operationId: PostEventsV1EventIdPlayoffsGenerate
+      summary: Generate a single-elimination playoff bracket
+      description: "Admin-only. Derives the qualified seeds from the standings (CONFIRMED teams with at least one qualifying game), optionally trims to numTeams, then replaces every unplayed PLAYOFF row with a fresh bracket. Refused once a playoff game holds a result. Only SINGLE_ELIMINATION is supported."
+      security:
+        - icaaCookieAuth: [admin]
+        - icaaBearerAuth: [admin]
+      parameters:
+        - name: eventId
+          in: path
+          description: ID of the event
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 00000000-0000-0000-0000-000000000000
+      requestBody:
+        description: Playoff generation request
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlayoffGenerateRequest'
+      responses:
+        '200':
+          description: The generated bracket in schedule order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - games
+                properties:
+                  games:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Game'
+        '400':
+          description: Bad request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Event not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Generation refused by event, field, or bracket state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unknown server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /events/v1/{eventId}/bracket:
+    get:
+      operationId: GetEventsV1EventIdBracket
+      summary: Get an event's playoff bracket
+      description: Public playoff bracket with team names joined, the resolved champion, and bracket-adjusted placement once every game is resolved. Placement is empty while the bracket is unresolved or absent.
+      security: []
+      parameters:
+        - name: eventId
+          in: path
+          description: ID of the event
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: The bracket.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bracket'
+        '404':
+          description: Event not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unknown server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /events/v1/{eventId}/bracket/projection:
+    get:
+      operationId: GetEventsV1EventIdBracketProjection
+      summary: Project the playoff bracket from current standings
+      description: Public, read-only projection of the single-elimination bracket from the current qualifying standings. Uses the event's playoff field size and only resolved qualifying results. Returns no games when the field size is unset or fewer than that many teams have played. Never writes a bracket.
+      security: []
+      parameters:
+        - name: eventId
+          in: path
+          description: ID of the event
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: The projected bracket. Games are empty when the event has no playoff field size or not enough teams have qualifying results.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bracket'
+        '404':
+          description: Event not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unknown server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /events/v1/{eventId}/standings:
     get:
       operationId: GetEventsV1EventIdStandings
@@ -1475,6 +1673,13 @@ components:
           description: Ordered tiebreak keys for standings and Swiss pairing (D34). Omitted or empty means the default NET, WINS, PF, NAME.
           items:
             $ref: '#/components/schemas/Tiebreaker'
+        playoffFieldSize:
+          type: integer
+          minimum: 3
+          maximum: 16
+          nullable: true
+          description: Number of teams that qualify for the single-elimination playoff bracket. Null means unset; public projections are hidden until it is set.
+          example: 8
         rulesDocLink:
           type: string
           maxLength: 500
@@ -1489,6 +1694,13 @@ components:
           maxItems: 50
           items:
             $ref: '#/components/schemas/EventMediaItem'
+        championTeamId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: The playoff bracket's champion, if the final has been decided. Server-set; a PATCH cannot change it.
+          example: 00000000-0000-0000-0000-000000000000
     EventMediaType:
       type: string
       enum:
@@ -1754,12 +1966,48 @@ components:
         - CANCELLED
         - BYE
       example: SCHEDULED
+    GameFeedOutcome:
+      type: string
+      description: Which outcome of a feeder game fills a consumer slot (RFC-0003 §5). Omitted means WINNER.
+      enum:
+        - WINNER
+        - LOSER
+      example: WINNER
+    PlayoffType:
+      type: string
+      description: Playoff bracket format. Only SINGLE_ELIMINATION is supported in v1.
+      enum:
+        - SINGLE_ELIMINATION
+        - DOUBLE_ELIMINATION
+      example: SINGLE_ELIMINATION
     GameFormat:
       type: string
       enum:
         - ROUND_ROBIN
         - SWISS
       example: ROUND_ROBIN
+    MatchFormat:
+      type: object
+      description: Optional display-oriented match rules for a single game. The server stores and returns them but does not enforce them yet. Use notes for rules that do not fit the structured fields.
+      properties:
+        targetScore:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Points needed to win, if the match has a score target.
+          example: 7
+        timeLimitSeconds:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Maximum match duration in seconds, if the match is time-capped.
+          example: 1200
+        notes:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: Free-text clarification, such as how a time-limit tie is resolved.
+          example: Higher score wins when time expires; tie goes to sudden death.
     GameSide:
       type: object
       properties:
@@ -1775,6 +2023,19 @@ components:
         isBye:
           type: boolean
           example: false
+        seed:
+          type: integer
+          nullable: true
+          readOnly: true
+          description: The team's original playoff seed, carried through advancement.
+          example: 1
+        advancedFromGameId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: The feeder game that auto-filled this side, if any.
+          example: 00000000-0000-0000-0000-000000000000
     GameSideInput:
       type: object
       properties:
@@ -1842,10 +2103,70 @@ components:
             - A
             - B
           example: A
+        nextGameId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: The game this game's winner feeds, if any.
+          example: 00000000-0000-0000-0000-000000000000
+        nextGameSlot:
+          type: string
+          nullable: true
+          readOnly: true
+          enum:
+            - A
+            - B
+          example: A
+        loserNextGameId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: The game this game's loser feeds (third-place game), if any.
+          example: 00000000-0000-0000-0000-000000000000
+        loserNextGameSlot:
+          type: string
+          nullable: true
+          readOnly: true
+          enum:
+            - A
+            - B
+          example: B
+        prevAId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: The game feeding side A, if any.
+          example: 00000000-0000-0000-0000-000000000000
+        prevBId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: The game feeding side B, if any.
+          example: 00000000-0000-0000-0000-000000000000
+        prevAOutcome:
+          nullable: true
+          readOnly: true
+          allOf:
+            - $ref: '#/components/schemas/GameFeedOutcome'
+          description: Which outcome of prevAId fills side A; omitted means WINNER.
+        prevBOutcome:
+          nullable: true
+          readOnly: true
+          allOf:
+            - $ref: '#/components/schemas/GameFeedOutcome'
+          description: Which outcome of prevBId fills side B; omitted means WINNER.
         notes:
           type: string
           nullable: true
           example: Court 2
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
         startTime:
           type: string
           format: date-time
@@ -1862,6 +2183,11 @@ components:
       properties:
         format:
           $ref: '#/components/schemas/GameFormat'
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
+          description: Optional match rules applied to every generated game.
         mirror:
           type: boolean
           description: Double round robin with swapped sides (ROUND_ROBIN only).
@@ -1908,6 +2234,10 @@ components:
           type: string
           nullable: true
           example: Court 2
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
         version:
           type: integer
           description: Expected game version for optimistic concurrency.
@@ -1943,6 +2273,10 @@ components:
           type: string
           nullable: true
           example: Court 2
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
     GameResultRequest:
       type: object
       required:
@@ -1972,6 +2306,81 @@ components:
           type: integer
           description: Expected game version for optimistic concurrency.
           example: 1
+    GameFormatRequest:
+      type: object
+      required:
+        - version
+      properties:
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
+        version:
+          type: integer
+          description: Expected game version for optimistic concurrency.
+          example: 1
+    PlayoffGenerateRequest:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/PlayoffType'
+        numTeams:
+          type: integer
+          minimum: 3
+          maximum: 16
+          description: Number of qualified teams to seed, between 3 and 16. Defaults to every non-DNS team, but a field larger than 16 requires an explicit value. Must not exceed the available qualified field.
+          example: 8
+        matchFormat:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MatchFormat'
+          description: Optional match rules applied to every generated playoff game.
+    PlayoffPlacement:
+      type: object
+      required:
+        - teamId
+        - placement
+      properties:
+        teamId:
+          type: string
+          format: uuid
+          example: 00000000-0000-0000-0000-000000000000
+        placement:
+          type: integer
+          minimum: 1
+          example: 1
+        teamName:
+          type: string
+          description: Joined display name; absent when the team cannot be read.
+          example: Boston Renegades
+        qualifyingRank:
+          type: integer
+          minimum: 0
+          description: The team's qualifying rank; 0 means unranked.
+          example: 1
+    Bracket:
+      type: object
+      required:
+        - games
+        - placement
+      properties:
+        games:
+          type: array
+          items:
+            $ref: '#/components/schemas/Game'
+        championTeamId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: The resolved final's winner, if the bracket has been decided.
+          example: 00000000-0000-0000-0000-000000000000
+        placement:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayoffPlacement'
     Standing:
       type: object
       required:

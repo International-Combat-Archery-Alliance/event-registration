@@ -87,6 +87,13 @@ func (a *API) GetEventsV1EventIdTeams(ctx context.Context, request GetEventsV1Ev
 			}, nil
 		}
 
+		// This endpoint is public. Keep the roster snapshot, roster size, and
+		// captain identity out of the response even if the stored rows gain
+		// them later; the public page only needs the team summary and colors.
+		apiParticipation.RosterSnapshot = nil
+		apiParticipation.RosterSizeAtEvent = 0
+		apiTeam.CaptainPlayerId = nil
+
 		respTeams = append(respTeams, EventTeam{Participation: apiParticipation, Team: apiTeam})
 	}
 
@@ -162,6 +169,11 @@ func (a *API) DeleteEventsV1EventIdTeamsTeamId(ctx context.Context, request Dele
 				return DeleteEventsV1EventIdTeamsTeamId409JSONResponse{
 					Code:    Conflict,
 					Message: "Event participation changed concurrently; refetch and retry",
+				}, nil
+			case teams.REASON_QUALIFYING_LOCKED:
+				return DeleteEventsV1EventIdTeamsTeamId409JSONResponse{
+					Code:    Conflict,
+					Message: "The qualifying field is locked once a playoff bracket exists",
 				}, nil
 			}
 		}
@@ -274,6 +286,11 @@ func (a *API) PostEventsV1EventIdTeamsTeamIdSeed(ctx context.Context, request Po
 				return PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse{
 					Code:    Conflict,
 					Message: "Event changed concurrently; refetch and retry",
+				}, nil
+			case teams.REASON_QUALIFYING_LOCKED:
+				return PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse{
+					Code:    Conflict,
+					Message: "The qualifying field is locked once a playoff bracket exists",
 				}, nil
 			}
 		}

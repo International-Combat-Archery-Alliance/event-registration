@@ -37,8 +37,7 @@ func WinsFirstTiebreakOrder() TiebreakOrder {
 }
 
 // Validate rejects keys outside the D34 enum. An empty order is valid: it
-// means the default. The API rejects invalid values at the request boundary,
-// so a stored order only reaches the comparator after this check.
+// means the default. Callers validate a non-empty order before comparison.
 func (o TiebreakOrder) Validate() error {
 	for _, tb := range o {
 		switch tb {
@@ -133,8 +132,7 @@ type TeamStanding struct {
 	Losses int
 	PA     int
 	// QualifyingRank is the 1-based qualifying order among placed teams;
-	// zero when DNS (unranked). It is display-only: the finalize-stamped
-	// placement (bracket-adjusted) lands with INT-61.
+	// zero when DNS (unranked).
 	QualifyingRank int
 	// DNS marks a participant with no counted games: excluded from
 	// placement and from circuit points (D5).
@@ -240,4 +238,55 @@ func ComputeStandings(games []Game, participants []StandingTeam, names map[strin
 		}
 	}
 	return standings
+}
+
+// StandingTeams converts participation identities and statuses into the input
+// ComputeStandings expects.
+func StandingTeams(participations []teams.Participation) []StandingTeam {
+	out := make([]StandingTeam, 0, len(participations))
+	for _, p := range participations {
+		out = append(out, StandingTeam{TeamID: p.TeamID, Status: p.Status})
+	}
+	return out
+}
+
+// ComputeRankedQualifying derives the ranked qualifying order, excluding DNS
+// participants.
+func ComputeRankedQualifying(allGames []Game, participants []StandingTeam, names map[string]string, order TiebreakOrder) []RankedTeam {
+	standings := ComputeStandings(allGames, participants, names, order)
+	ranked := make([]RankedTeam, 0, len(standings))
+	for _, s := range standings {
+		if s.DNS {
+			continue
+		}
+		ranked = append(ranked, RankedTeam{
+			TeamID:         s.TeamID,
+			QualifyingRank: s.QualifyingRank,
+		})
+	}
+	return ranked
+}
+
+// ComputeProjectedSeeds returns the current projected playoff field: the
+// ranked qualifying teams that have played at least one resolved qualifying
+// game, truncated to fieldSize. It returns nil until a valid fieldSize is
+// configured and enough teams have played; a partial field would change shape
+// on every result.
+func ComputeProjectedSeeds(allGames []Game, participants []StandingTeam, names map[string]string, order TiebreakOrder, fieldSize *int) ([]uuid.UUID, error) {
+	if fieldSize == nil || *fieldSize < MinPlayoffTeams || *fieldSize > MaxPlayoffTeams {
+		return nil, nil
+	}
+	if err := order.Validate(); err != nil {
+		return nil, err
+	}
+
+	ranked := ComputeRankedQualifying(allGames, participants, names, order)
+	if len(ranked) < *fieldSize {
+		return nil, nil
+	}
+	seeds := make([]uuid.UUID, *fieldSize)
+	for i := range seeds {
+		seeds[i] = ranked[i].TeamID
+	}
+	return seeds, nil
 }

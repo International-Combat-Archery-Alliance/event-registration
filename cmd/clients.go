@@ -110,5 +110,3 @@ func createSubscriberManager(logger *slog.Logger, env api.Environment, mailerLit
 	}
 	return mailerlite.NewMailerLiteManager(mailerLiteAPIKey), nil
 }
-
-
