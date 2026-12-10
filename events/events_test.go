@@ -10,14 +10,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
 )
 
 type mockRepository struct {
-	GetEventFunc    func(ctx context.Context, id uuid.UUID) (Event, error)
-	GetEventsFunc   func(ctx context.Context, limit int32, cursor *string) (GetEventsResponse, error)
-	CreateEventFunc func(ctx context.Context, event Event) error
-	UpdateEventFunc func(ctx context.Context, event Event) error
+	GetEventFunc          func(ctx context.Context, id uuid.UUID) (Event, error)
+	GetEventsFunc         func(ctx context.Context, limit int32, cursor *string) (GetEventsResponse, error)
+	CreateEventFunc       func(ctx context.Context, event Event) error
+	UpdateEventFunc       func(ctx context.Context, event Event) error
+	ListGamesForEventFunc func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
 }
 
 func (m *mockRepository) GetEvent(ctx context.Context, id uuid.UUID) (Event, error) {
@@ -34,6 +36,13 @@ func (m *mockRepository) CreateEvent(ctx context.Context, event Event) error {
 
 func (m *mockRepository) UpdateEvent(ctx context.Context, event Event) error {
 	return m.UpdateEventFunc(ctx, event)
+}
+
+func (m *mockRepository) ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
+	if m.ListGamesForEventFunc != nil {
+		return m.ListGamesForEventFunc(ctx, eventID)
+	}
+	return nil, nil
 }
 
 func TestUpdateEvent(t *testing.T) {
