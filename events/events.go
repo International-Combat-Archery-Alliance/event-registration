@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
+	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 )
 
 var tracer = otel.Tracer("github.com/International-Combat-Archery-Alliance/event-registration/events")
@@ -36,12 +37,16 @@ type Event struct {
 	ImageName             *string
 	Media                 []EventMediaItem
 	MailingListGroupID    *string
-	Status                EventStatus
-	// ScheduleGeneration counts accepted schedule writes. A generate takes its
-	// epoch only after the request validated and the schedule built, but the
-	// grant itself counts: a later write failure can leave it advanced. It is
-	// an internal audit counter, not part of the event body.
-	ScheduleGeneration int
+	Phase                 EventPhase
+	// ActiveQualifyingRevision names the revision of QUALIFYING rows that
+	// ordinary reads see. Staged generations write other revisions that stay
+	// invisible until a commit makes one active. Zero means no revision has
+	// been committed yet.
+	ActiveQualifyingRevision int
+	// PendingQualifyingWrite is the in-flight generation record. Any accepted
+	// active event-scoped mutation supersedes it. It is internal write state,
+	// not part of the event body.
+	PendingQualifyingWrite *games.PendingQualifyingWrite
 	// LastGameNo is the per-event high-water mark for game numbers. It never
 	// decreases, so a number is never recycled after a delete, and it makes
 	// minting exact under the schedule-write guard.
@@ -50,18 +55,11 @@ type Event struct {
 	// pairing (D34). Empty means games.DefaultTiebreakOrder().
 	Tiebreakers games.TiebreakOrder
 	// ChampionTeamID is the server-set winner of the playoff final. It is
-	// server state like Status: a PATCH carries it forward and can never set
+	// server state like Phase: a PATCH carries it forward and can never set
 	// or clear it.
 	ChampionTeamID *uuid.UUID
-	// PlayoffGeneration is the playoff-bracket epoch marker. It is set when
-	// the first playoff bracket is generated and never cleared, so it makes
-	// the qualifying schedule permanently immutable once a bracket exists. It
-	// is an internal counter, not part of the event body.
-	PlayoffGeneration int
-	// PlayoffFieldSize is the number of teams the admin intends to seed into
-	// the single-elimination bracket. Nil means "not configured": the public
-	// projection stays hidden and generation falls back to every qualified
-	// team (up to the 16-team cap).
+	// PlayoffFieldSize is the only field-size input for the playoff bracket.
+	// It must be set before projection or generation.
 	PlayoffFieldSize *int
 }
 
@@ -127,12 +125,48 @@ type GetEventsResponse struct {
 
 type Repository interface {
 	GetEvent(ctx context.Context, id uuid.UUID) (Event, error)
+	// GetEventConsistent is the strongly consistent event read used by
+	// official standings and bracket reads: after a finalize commit, a lagging
+	// event read must not select the live derivation branch.
+	GetEventConsistent(ctx context.Context, id uuid.UUID) (Event, error)
 	GetEvents(ctx context.Context, limit int32, cursor *string) (GetEventsResponse, error)
 	CreateEvent(ctx context.Context, event Event) error
 	UpdateEvent(ctx context.Context, event Event) error
 	// ListGamesForEvent is read by the FINALIZED transition precondition:
 	// finalize is refused while any game is still unresolved.
 	ListGamesForEvent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
+	// ListGamesForEventConsistent is the strongly consistent variant used by
+	// the finalize precondition so a result committed before the event read
+	// cannot be missing.
+	ListGamesForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]games.Game, error)
+	// ListParticipationsForEventConsistent is the strongly consistent roster
+	// read used to freeze every participant in the final record.
+	ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error)
+	// GetTeam supplies the competitive team name for the final record. A
+	// missing or unreadable name refuses finalization rather than freezing a
+	// UUID in place of a name.
+	GetTeam(ctx context.Context, id uuid.UUID) (teams.Team, error)
+
+	// FinalizeEvent commits the FINALIZED transition as one transaction: the
+	// event Version CAS, the expected phase, the completed event body, and the
+	// FinalStandings snapshot. A stale read or a concurrent result/generation/
+	// bracket commit makes the whole transaction fail.
+	FinalizeEvent(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error
+	// GetFinalStandings returns the snapshot frozen at finalization. A false
+	// result means no snapshot exists; callers must not recompute official
+	// standings from mutable data in that case.
+	GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
+
+	// ReplaceBracket commits a bracket generation or regeneration as one
+	// transaction: event version and phase CAS, the PLAYOFFS transition,
+	// version increment, LastGameNo advance, the seed snapshot, and every
+	// bracket row. It also clears any pending qualifying generation, so a
+	// staged job cannot commit after the bracket won. No marker or abort path
+	// exists.
+	ReplaceBracket(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
+	// GetBracketSnapshot returns the snapshot frozen by the last bracket
+	// commit. A false result means no bracket has been committed.
+	GetBracketSnapshot(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 }
 
 func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event) (Event, error) {
@@ -148,27 +182,26 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		return Event{}, err
 	}
 
-	existingStatus := existingEvent.Status.NormalizeDefault()
-	if !existingStatus.Valid() {
-		err := NewInvalidEventStatusError("invalid existing event status", nil)
+	existingPhase := existingEvent.Phase.NormalizeDefault()
+	if !existingPhase.Valid() {
+		err := NewInvalidEventPhaseError("invalid existing event phase", nil)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return Event{}, err
 	}
-	nextStatus := event.Status
-	if nextStatus == "" {
-		// Status is optional (old clients / pre-status rows): preserve the
-		// existing status.
-		nextStatus = existingStatus
+	nextPhase := event.Phase
+	if nextPhase == "" {
+		// Phase is optional on PATCH: preserve the existing phase.
+		nextPhase = existingPhase
 	} else {
-		if !nextStatus.Valid() {
-			err := NewInvalidEventStatusError("invalid event status", nil)
+		if !nextPhase.Valid() {
+			err := NewInvalidEventPhaseError("invalid event phase", nil)
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 			return Event{}, err
 		}
-		if !AllowedTransition(existingStatus, nextStatus) {
-			err := NewInvalidStatusTransitionError("invalid event status transition", nil)
+		if !AllowedPatchTransition(existingPhase, nextPhase) {
+			err := NewInvalidPhaseTransitionError("invalid event phase transition", nil)
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 			return Event{}, err
@@ -178,36 +211,23 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	// Once a bracket exists the qualifying order is frozen: tiebreakers and
 	// field size feed the seed/placement ranking, so changing them after
 	// generation would silently reinterpret the bracket.
-	if existingEvent.PlayoffGeneration > 0 {
+	if existingPhase == EventPhasePlayoffs || existingPhase == EventPhaseFinalized {
 		if !sameIntPointer(event.PlayoffFieldSize, existingEvent.PlayoffFieldSize) ||
 			!slices.Equal(event.Tiebreakers, existingEvent.Tiebreakers) {
-			err := NewFinalizePreconditionError("tiebreakers and playoff field size are locked once a playoff bracket exists", nil)
+			err := NewFinalizePreconditionError("tiebreakers and playoff field size are locked once the event reaches PLAYOFFS", nil)
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 			return Event{}, err
 		}
 	}
 
-	// Finalization is permanent for result-affecting metadata in this version.
-	// Body-only updates remain available for things like a name or media fix,
-	// but tiebreakers and playoff field size are part of the locked
-	// competitive record.
-	if existingStatus == EventStatusFinalized {
-		if !sameIntPointer(event.PlayoffFieldSize, existingEvent.PlayoffFieldSize) ||
-			!slices.Equal(event.Tiebreakers, existingEvent.Tiebreakers) {
-			err := NewFinalizePreconditionError("finalized events cannot change tiebreakers or playoff field size", nil)
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			return Event{}, err
-		}
-	}
-
-	// Finalize is a precondition, not just a status flip: an event may only
+	// Finalize is a precondition, not just a phase flip: an event may only
 	// be locked once every game is settled. Re-patching an already FINALIZED
-	// event keeps working without the check so legacy/backfilled rows that
-	// predate this guard remain editable for body-only updates.
-	if nextStatus == EventStatusFinalized && existingStatus != EventStatusFinalized {
-		storedGames, err := repo.ListGamesForEvent(ctx, id)
+	// event keeps working without the check so body-only updates remain
+	// available; it also never rewrites the frozen snapshot.
+	var finalStandings *games.FinalStandings
+	if nextPhase == EventPhaseFinalized && existingPhase != EventPhaseFinalized {
+		storedGames, err := repo.ListGamesForEventConsistent(ctx, id)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -218,6 +238,52 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 			span.SetStatus(codes.Error, err.Error())
 			return Event{}, err
 		}
+
+		participations, err := repo.ListParticipationsForEventConsistent(ctx, id)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+		names, err := strictFinalNames(ctx, repo, participations)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+
+		var bracket *games.BracketSnapshot
+		if existingPhase == EventPhasePlayoffs {
+			snapshot, ok, err := repo.GetBracketSnapshot(ctx, id)
+			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				return Event{}, err
+			}
+			if !ok {
+				err := NewFinalizePreconditionError("Cannot finalize: the playoff bracket snapshot is missing", nil)
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				return Event{}, err
+			}
+			bracket = &snapshot
+		}
+
+		derived, err := games.BuildFinalStandings(
+			id,
+			storedGames,
+			games.StandingTeams(participations),
+			names,
+			event.Tiebreakers,
+			bracket,
+		)
+		if err != nil {
+			wrapped := NewFinalizePreconditionError(fmt.Sprintf("Cannot finalize: %s", err.Error()), err)
+			span.RecordError(wrapped)
+			span.SetStatus(codes.Error, wrapped.Error())
+			return Event{}, wrapped
+		}
+		finalStandings = &derived
 	}
 
 	updatedEvent := Event{
@@ -238,20 +304,30 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		ImageName:             event.ImageName,
 		Media:                 event.Media,
 		MailingListGroupID:    existingEvent.MailingListGroupID,
-		Status:                nextStatus,
-		// Schedule counters are schedule state, not event-body fields: a PATCH
-		// must carry them forward or the next schedule write would restart
-		// minting from zero. Tiebreakers are body fields: the PATCH body is a
-		// full replacement, and an absent list means the default order.
-		ScheduleGeneration: existingEvent.ScheduleGeneration,
-		LastGameNo:         existingEvent.LastGameNo,
-		Tiebreakers:        event.Tiebreakers,
-		ChampionTeamID:     existingEvent.ChampionTeamID,
-		PlayoffGeneration:  existingEvent.PlayoffGeneration,
-		PlayoffFieldSize:   event.PlayoffFieldSize,
+		Phase:                 nextPhase,
+		// Revision and game-number state are schedule state, not event-body
+		// fields: a PATCH must carry the active revision and high-water mark
+		// forward or the next schedule write would restart minting from zero.
+		// Pending is deliberately and structurally dropped: an accepted
+		// event-scoped mutation supersedes any in-flight generation.
+		ActiveQualifyingRevision: existingEvent.ActiveQualifyingRevision,
+		PendingQualifyingWrite:   nil,
+		LastGameNo:               existingEvent.LastGameNo,
+		Tiebreakers:              event.Tiebreakers,
+		ChampionTeamID:           existingEvent.ChampionTeamID,
+		PlayoffFieldSize:         event.PlayoffFieldSize,
 	}
 
-	err = repo.UpdateEvent(ctx, updatedEvent)
+	if finalStandings != nil {
+		if err := ValidateFinalizeCommit(updatedEvent, existingEvent.Version, existingPhase, *finalStandings); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
+		err = repo.FinalizeEvent(ctx, updatedEvent, existingEvent.Version, existingPhase, *finalStandings)
+	} else {
+		err = repo.UpdateEvent(ctx, updatedEvent)
+	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -259,6 +335,25 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	}
 
 	return updatedEvent, nil
+}
+
+// ValidateFinalizeCommit checks the shape of the atomic finalize transaction:
+// the snapshot belongs to this event, the event is the next finalized version,
+// and the phase being finalized is one that can produce an official record.
+func ValidateFinalizeCommit(event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error {
+	if standings.EventID != event.ID {
+		return NewFinalizePreconditionError("final standings event does not match the finalized event", nil)
+	}
+	if event.Version != expectedVersion+1 {
+		return NewFinalizePreconditionError("finalized event version must be the next version", nil)
+	}
+	if event.Phase != EventPhaseFinalized {
+		return NewFinalizePreconditionError("finalized event must carry the FINALIZED phase", nil)
+	}
+	if expectedPhase != EventPhaseQualifying && expectedPhase != EventPhasePlayoffs {
+		return NewFinalizePreconditionError("only QUALIFYING or PLAYOFFS events can be finalized", nil)
+	}
+	return nil
 }
 
 // validateFinalizePrecondition refuses locking an event whose schedule is not
@@ -292,6 +387,28 @@ func validateFinalizePrecondition(storedGames []games.Game) error {
 		), nil)
 	}
 	return nil
+}
+
+// strictFinalNames reads every participant's competitive name. The final
+// record must never freeze a UUID stand-in for a NAME tiebreak input, so a
+// missing or empty name refuses the finalize instead of degrading.
+func strictFinalNames(ctx context.Context, repo Repository, participations []teams.Participation) (map[string]string, error) {
+	names := make(map[string]string, len(participations))
+	for _, participation := range participations {
+		key := participation.TeamID.String()
+		if _, ok := names[key]; ok {
+			continue
+		}
+		team, err := repo.GetTeam(ctx, participation.TeamID)
+		if err != nil {
+			return nil, fmt.Errorf("competitive team name for %s is unavailable: %w", participation.TeamID, err)
+		}
+		if team.Name == "" {
+			return nil, fmt.Errorf("competitive team name for %s is empty", participation.TeamID)
+		}
+		names[key] = team.Name
+	}
+	return names, nil
 }
 
 func sameIntPointer(a, b *int) bool {

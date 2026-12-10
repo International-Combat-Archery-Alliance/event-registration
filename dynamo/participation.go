@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -134,6 +135,19 @@ func newTeamHistoryDynamo(h teams.TeamHistory) teamHistoryDynamo {
 	}
 }
 
+// participationRowConflict classifies a cancellation on the participation and
+// history actions. Conditional failures keep the caller's not-found or
+// already-exists meaning; a transaction race is retryable.
+func participationRowConflict(reasons []types.CancellationReason, conditionalErr error, cause error) error {
+	if cancellationFailed(reasons, 0) || cancellationFailed(reasons, 1) {
+		return conditionalErr
+	}
+	if cancellationConflict(reasons, 0) || cancellationConflict(reasons, 1) {
+		return teams.NewVersionConflictError("Participation changed concurrently; retry", cause)
+	}
+	return nil
+}
+
 func (d *DB) SeedParticipation(ctx context.Context, participation teams.Participation, history teams.TeamHistory, expectedEventVersion int) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -161,9 +175,9 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 
 	// Participation changes are event writes: bump the event Version so a
 	// concurrent generate/edit/finalize cannot keep operating on the old
-	// roster snapshot. The condition also re-checks FINALIZED inside the
-	// transaction.
-	eventItem := d.eventScheduleUpdate(participation.EventID, eventScheduleCondition(expectedEventVersion).And(qualifyingUnlockedCondition()), "SET Version = Version + :one", map[string]types.AttributeValue{
+	// roster snapshot. The condition also freezes the roster once the event
+	// reaches PLAYOFFS.
+	eventItem := d.eventScheduleUpdate(participation.EventID, eventRosterCondition(expectedEventVersion), eventMutationUpdate(nil, nil, false), map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -194,17 +208,20 @@ func (d *DB) SeedParticipation(ctx context.Context, participation teams.Particip
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
-			if cancellationFailed(reasons, 2) {
-				if d.playoffMarkerSet(ctx, participation.EventID) {
+			if cancellationConflict(reasons, 2) {
+				if phase, ok := d.eventPhase(ctx, participation.EventID); ok &&
+					(phase == events.EventPhasePlayoffs || phase == events.EventPhaseFinalized) {
 					return teams.NewQualifyingLockedError(
 						fmt.Sprintf("Event %q qualifying field is locked once a playoff bracket exists", participation.EventID), err)
 				}
 				return teams.NewVersionConflictError(
 					fmt.Sprintf("Event %q participation changed concurrently", participation.EventID), err)
 			}
-			if cancellationFailed(reasons, 0) || cancellationFailed(reasons, 1) {
-				return teams.NewParticipationAlreadyExistsError(
-					fmt.Sprintf("Team %q already participates in event %q", participation.TeamID, participation.EventID), err)
+			if rowErr := participationRowConflict(reasons,
+				teams.NewParticipationAlreadyExistsError(
+					fmt.Sprintf("Team %q already participates in event %q", participation.TeamID, participation.EventID), err),
+				err); rowErr != nil {
+				return rowErr
 			}
 			return teams.NewFailedToWriteError("Seed participation transaction failed", err)
 		} else if errors.Is(err, context.DeadlineExceeded) {
@@ -339,7 +356,7 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 	participationExpr := exprMustBuild(expression.NewBuilder().
 		WithCondition(expression.Name("PK").AttributeExists()))
 
-	eventItem := d.eventScheduleUpdate(eventID, eventScheduleCondition(expectedEventVersion).And(qualifyingUnlockedCondition()), "SET Version = Version + :one", map[string]types.AttributeValue{
+	eventItem := d.eventScheduleUpdate(eventID, eventRosterCondition(expectedEventVersion), eventMutationUpdate(nil, nil, false), map[string]types.AttributeValue{
 		":one": &types.AttributeValueMemberN{Value: "1"},
 	})
 
@@ -367,12 +384,15 @@ func (d *DB) RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID,
 		var transactionFailedErr *types.TransactionCanceledException
 		if errors.As(err, &transactionFailedErr) {
 			reasons := transactionFailedErr.CancellationReasons
-			if cancellationFailed(reasons, 0) {
-				return teams.NewParticipationDoesNotExistError(
-					fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err)
+			if rowErr := participationRowConflict(reasons,
+				teams.NewParticipationDoesNotExistError(
+					fmt.Sprintf("Team %q does not participate in event %q", teamID, eventID), err),
+				err); rowErr != nil {
+				return rowErr
 			}
-			if cancellationFailed(reasons, 2) {
-				if d.playoffMarkerSet(ctx, eventID) {
+			if cancellationConflict(reasons, 2) {
+				if phase, ok := d.eventPhase(ctx, eventID); ok &&
+					(phase == events.EventPhasePlayoffs || phase == events.EventPhaseFinalized) {
 					return teams.NewQualifyingLockedError(
 						fmt.Sprintf("Event %q qualifying field is locked once a playoff bracket exists", eventID), err)
 				}

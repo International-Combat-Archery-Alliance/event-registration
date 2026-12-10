@@ -12,8 +12,8 @@ const (
 	REASON_FAILED_TO_FETCH                 ErrorReason = "FAILED_TO_FETCH"
 	REASON_INVALID_CURSOR                  ErrorReason = "INVALID_CURSOR"
 	REASON_TIMEOUT                         ErrorReason = "TIMEOUT"
-	REASON_INVALID_EVENT_STATUS            ErrorReason = "INVALID_EVENT_STATUS"
-	REASON_INVALID_STATUS_TRANSITION       ErrorReason = "INVALID_STATUS_TRANSITION"
+	REASON_INVALID_EVENT_PHASE             ErrorReason = "INVALID_EVENT_PHASE"
+	REASON_INVALID_PHASE_TRANSITION        ErrorReason = "INVALID_PHASE_TRANSITION"
 	REASON_FINALIZE_PRECONDITION           ErrorReason = "FINALIZE_PRECONDITION"
 	REASON_VERSION_CONFLICT                ErrorReason = "VERSION_CONFLICT"
 )
@@ -72,17 +72,17 @@ func NewTimeoutError(message string) *Error {
 	return newEventError(REASON_TIMEOUT, message, nil)
 }
 
-func NewInvalidEventStatusError(message string, cause error) *Error {
-	return newEventError(REASON_INVALID_EVENT_STATUS, message, cause)
+func NewInvalidEventPhaseError(message string, cause error) *Error {
+	return newEventError(REASON_INVALID_EVENT_PHASE, message, cause)
 }
 
-func NewInvalidStatusTransitionError(message string, cause error) *Error {
-	return newEventError(REASON_INVALID_STATUS_TRANSITION, message, cause)
+func NewInvalidPhaseTransitionError(message string, cause error) *Error {
+	return newEventError(REASON_INVALID_PHASE_TRANSITION, message, cause)
 }
 
 // NewFinalizePreconditionError reports that the event cannot move to
-// FINALIZED because its schedule is not settled (zero games, or games still
-// SCHEDULED/IN_PROGRESS).
+// FINALIZED because its schedule is not settled (zero games, games still
+// SCHEDULED/IN_PROGRESS, or an unresolved CANCELLED playoff game).
 func NewFinalizePreconditionError(message string, cause error) *Error {
 	return newEventError(REASON_FINALIZE_PRECONDITION, message, cause)
 }

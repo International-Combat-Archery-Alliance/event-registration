@@ -32,7 +32,7 @@ func testGame(eventID uuid.UUID, gameNo int, phase games.GamePhase, round, seq i
 	}
 }
 
-func testGameEvent(eventID uuid.UUID, status events.EventStatus) events.Event {
+func testGameEvent(eventID uuid.UUID, phase events.EventPhase) events.Event {
 	return events.Event{
 		ID:                    eventID,
 		Name:                  "Games Test Event",
@@ -42,18 +42,22 @@ func testGameEvent(eventID uuid.UUID, status events.EventStatus) events.Event {
 		RegistrationCloseTime: time.Now().Add(-time.Hour).UTC(),
 		RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
 		Version:               1,
-		Status:                status,
+		Phase:                 phase,
 	}
 }
 
-func seedGameEvent(t *testing.T, ctx context.Context, eventID uuid.UUID, status events.EventStatus) {
+func seedGameEvent(t *testing.T, ctx context.Context, eventID uuid.UUID, phase events.EventPhase) {
 	t.Helper()
-	require.NoError(t, db.CreateEvent(ctx, testGameEvent(eventID, status)))
+	require.NoError(t, db.CreateEvent(ctx, testGameEvent(eventID, phase)))
 }
 
 func TestGameKeys(t *testing.T) {
+	id := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 	assert.Equal(t, "GAME#QUALIFYING#03#07", gameSK(games.GamePhaseQualifying, 3, 7))
 	assert.Equal(t, "GAME#PLAYOFF#01#10", gameSK(games.GamePhasePlayoff, 1, 10))
+	assert.Equal(t, "GAME#"+id.String()+"#Q#7", gamePK(id, games.GamePhaseQualifying, 7))
+	assert.Equal(t, "GAME#"+id.String()+"#Q#0", gamePK(id, games.GamePhaseQualifying, 0))
+	assert.Equal(t, "GAME#"+id.String()+"#P", gamePK(id, games.GamePhasePlayoff, 99))
 
 	t.Run("lexical order equals schedule order within a phase", func(t *testing.T) {
 		keys := []string{
@@ -74,7 +78,7 @@ func TestCreateAndGetGame(t *testing.T) {
 	t.Run("round trip preserves every field", func(t *testing.T) {
 		resetTable(ctx)
 		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 		nextID, prevA, prevB := uuid.New(), uuid.New(), uuid.New()
 		nextSlot := games.GameSlotB
 		forfeitSide := games.GameSlotA
@@ -110,7 +114,7 @@ func TestCreateAndGetGame(t *testing.T) {
 			StartTime: &start,
 			Version:   1,
 		}
-		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
+		createActiveGames(t, ctx, eventID, []games.Game{game})
 
 		got, err := db.GetGameByNumber(ctx, eventID, game.GameNo)
 		require.NoError(t, err)
@@ -142,12 +146,12 @@ func TestCreateAndGetGame(t *testing.T) {
 	t.Run("stored sort key is zero-padded", func(t *testing.T) {
 		resetTable(ctx)
 		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 		game := testGame(eventID, 1, games.GamePhaseQualifying, 3, 7)
-		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
+		created := createActiveGames(t, ctx, eventID, []games.Game{game})
 
 		key, err := attributevalue.MarshalMap(map[string]any{
-			"PK": gamePK(eventID),
+			"PK": gamePK(eventID, games.GamePhaseQualifying, created.ActiveQualifyingRevision),
 			"SK": gameSK(games.GamePhaseQualifying, 3, 7),
 		})
 		require.NoError(t, err)
@@ -174,7 +178,7 @@ func TestGameRoundTripPlayoffLinks(t *testing.T) {
 	resetTable(ctx)
 
 	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 
 	nextID, loserNextID, prevA, prevB := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	sideSourceA, sideSourceB := uuid.New(), uuid.New()
@@ -201,7 +205,7 @@ func TestGameRoundTripPlayoffLinks(t *testing.T) {
 		PrevBOutcome:      games.GameFeedWinner,
 		Version:           1,
 	}
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
+	createActiveGames(t, ctx, eventID, []games.Game{game})
 
 	got, err := db.GetGameByNumber(ctx, eventID, game.GameNo)
 	require.NoError(t, err)
@@ -228,7 +232,7 @@ func TestGameRoundTripPlayoffLinks(t *testing.T) {
 		SideB:   games.Side{TeamID: &b},
 		Version: 1,
 	}
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{zero}))
+	createActiveGames(t, ctx, eventID, []games.Game{zero})
 	gotZero, err := db.GetGameByNumber(ctx, eventID, zero.GameNo)
 	require.NoError(t, err)
 	assert.Equal(t, games.GameFeedOutcome(""), gotZero.PrevAOutcome)
@@ -245,7 +249,7 @@ func advancingFixture(t *testing.T) (eventID uuid.UUID, source, final, third gam
 	resetTable(ctx)
 
 	eventID = uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 
 	source = testGame(eventID, 1, games.GamePhasePlayoff, 1, 1)
 	final = testGame(eventID, 2, games.GamePhasePlayoff, 2, 1)
@@ -259,9 +263,14 @@ func advancingFixture(t *testing.T) (eventID uuid.UUID, source, final, third gam
 	source.LoserNextGameID = &third.ID
 	source.LoserNextGameSlot = &thirdSlot
 
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{source, final, third}))
+	createActiveGames(t, ctx, eventID, []games.Game{source, final, third})
 
-	var err error
+	event, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	event.Phase = events.EventPhasePlayoffs
+	event.Version++
+	require.NoError(t, db.UpdateEvent(ctx, event))
+
 	source, err = db.GetGameByNumber(ctx, eventID, source.GameNo)
 	require.NoError(t, err)
 	final, err = db.GetGameByNumber(ctx, eventID, final.GameNo)
@@ -327,7 +336,7 @@ func TestUpdateGameResultAdvancing(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, event.ChampionTeamID)
 		assert.Equal(t, winner, *event.ChampionTeamID)
-		assert.Equal(t, 2, event.Version, "the champion update bumps the event version")
+		assert.Equal(t, 4, event.Version, "the champion update bumps the event version")
 	})
 
 	t.Run("bumps the event version on a plain result write", func(t *testing.T) {
@@ -377,7 +386,7 @@ func TestUpdateGameResultAdvancing(t *testing.T) {
 		event, err := db.GetEvent(ctx, eventID)
 		require.NoError(t, err)
 		assert.Nil(t, event.ChampionTeamID)
-		assert.Equal(t, 1, event.Version)
+		assert.Equal(t, 3, event.Version, "a rolled-back result does not bump the event version")
 	})
 
 	t.Run("a target at the same version but a different game number is rejected", func(t *testing.T) {
@@ -422,14 +431,14 @@ func TestUpdateGameResultAdvancing(t *testing.T) {
 		event, err = db.GetEvent(ctx, eventID)
 		require.NoError(t, err)
 		assert.Nil(t, event.ChampionTeamID)
-		assert.Equal(t, 3, event.Version)
+		assert.Equal(t, 5, event.Version)
 	})
 
 	t.Run("a finalized event refuses the result", func(t *testing.T) {
 		eventID, source, _, _ := advancingFixture(t)
 		event, err := db.GetEvent(ctx, eventID)
 		require.NoError(t, err)
-		event.Status = events.EventStatusFinalized
+		event.Phase = events.EventPhaseFinalized
 		event.Version++
 		require.NoError(t, db.UpdateEvent(ctx, event))
 
@@ -456,7 +465,7 @@ func TestListGamesForEventOrdering(t *testing.T) {
 	resetTable(ctx)
 
 	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 	seeds := []games.Game{
 		testGame(eventID, 1, games.GamePhasePlayoff, 1, 1),
 		testGame(eventID, 2, games.GamePhaseQualifying, 2, 1),
@@ -464,7 +473,7 @@ func TestListGamesForEventOrdering(t *testing.T) {
 		testGame(eventID, 4, games.GamePhaseQualifying, 1, 1),
 		testGame(eventID, 5, games.GamePhasePlayoff, 1, 2),
 	}
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, seeds))
+	createActiveGames(t, ctx, eventID, seeds)
 
 	got, err := db.ListGamesForEvent(ctx, eventID)
 	require.NoError(t, err)
@@ -488,143 +497,6 @@ func TestListGamesForEventOrdering(t *testing.T) {
 	}
 }
 
-func TestCreateGamesBatches(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-
-	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-	var batch []games.Game
-	for i := 0; i < 30; i++ {
-		g := testGame(eventID, i+1, games.GamePhaseQualifying, i/5+1, i%5+1)
-		batch = append(batch, g)
-	}
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, batch))
-
-	got, err := db.ListGamesForEvent(ctx, eventID)
-	require.NoError(t, err)
-	assert.Len(t, got, 30)
-}
-
-func TestCreateGamesValidates(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-
-	eventID := uuid.New()
-	game := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-	game.GameNo = 0
-
-	err := db.CreateGames(ctx, eventID, 1, []games.Game{game})
-	require.Error(t, err)
-	var gameErr *games.Error
-	require.ErrorAs(t, err, &gameErr)
-	assert.Equal(t, games.REASON_INVALID_GAME_RESULT, gameErr.Reason)
-
-	got, err := db.ListGamesForEvent(ctx, eventID)
-	require.NoError(t, err)
-	assert.Empty(t, got, "a rejected batch must write nothing")
-}
-
-func TestDeleteGames(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-
-	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-	keep := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-	drop1 := testGame(eventID, 2, games.GamePhaseQualifying, 1, 2)
-	drop2 := testGame(eventID, 3, games.GamePhaseQualifying, 2, 1)
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{keep, drop1, drop2}))
-
-	require.NoError(t, db.DeleteGames(ctx, eventID, 1, []int{drop1.GameNo, drop2.GameNo}))
-
-	got, err := db.ListGamesForEvent(ctx, eventID)
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	assert.Equal(t, keep.ID, got[0].ID)
-}
-
-func TestDeleteGamesUnknownIDsAreNoOps(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-
-	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-	keep := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{keep}))
-
-	require.NoError(t, db.DeleteGames(ctx, eventID, 1, []int{99}))
-
-	got, err := db.ListGamesForEvent(ctx, eventID)
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-}
-
-func TestDeleteGamesRefusesGamesWithResults(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-
-	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-	scheduled := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-	completed := testGame(eventID, 2, games.GamePhaseQualifying, 1, 2)
-	completed.Status = games.GameStatusCompleted
-	completed.ScoreA, completed.ScoreB = ptrInt(10), ptrInt(5)
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{scheduled, completed}))
-
-	err := db.DeleteGames(ctx, eventID, 1, []int{completed.GameNo})
-	require.Error(t, err)
-	var gameErr *games.Error
-	require.ErrorAs(t, err, &gameErr)
-	assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
-
-	got, err := db.ListGamesForEvent(ctx, eventID)
-	require.NoError(t, err)
-	require.Len(t, got, 2, "a refused delete must destroy nothing")
-}
-
-func TestDeleteGamesChunksBeyondTransactionCap(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-
-	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-	var batch []games.Game
-	var gameNos []int
-	for i := 0; i < 120; i++ {
-		g := testGame(eventID, i+1, games.GamePhaseQualifying, i/10+1, i%10+1)
-		batch = append(batch, g)
-		gameNos = append(gameNos, g.GameNo)
-	}
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, batch))
-
-	require.NoError(t, db.DeleteGames(ctx, eventID, 1, gameNos))
-
-	got, err := db.ListGamesForEvent(ctx, eventID)
-	require.NoError(t, err)
-	assert.Empty(t, got)
-}
-
-func TestCreateGamesOverwriteIsLastWriteWins(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-
-	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-	game := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
-
-	// Puts are conditional on the slot not holding a result, not on emptiness:
-	// an unplayed SCHEDULED slot may be replaced, which is what lets a retried
-	// replace recover a partially-deleted schedule.
-	game.Status = games.GameStatusCancelled
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
-
-	got, err := db.GetGameByNumber(ctx, eventID, game.GameNo)
-	require.NoError(t, err)
-	assert.Equal(t, games.GameStatusCancelled, got.Status)
-}
-
 func TestGamesDoNotPolluteEventsListing(t *testing.T) {
 	ctx := context.Background()
 	resetTable(ctx)
@@ -638,23 +510,26 @@ func TestGamesDoNotPolluteEventsListing(t *testing.T) {
 		RegistrationCloseTime: time.Now().Add(-time.Hour).UTC(),
 		RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
 		Version:               1,
-		Status:                events.EventStatusOpened,
+		Phase:                 events.EventPhaseQualifying,
 	}
 	require.NoError(t, db.CreateEvent(ctx, event))
-	require.NoError(t, db.CreateGames(ctx, event.ID, event.Version, []games.Game{
+	created := createActiveGames(t, ctx, event.ID, []games.Game{
 		testGame(event.ID, 1, games.GamePhaseQualifying, 1, 1),
 		testGame(event.ID, 2, games.GamePhasePlayoff, 1, 1),
-	}))
+	})
 
 	// Game items must carry no GSI attributes at all; check one item per
-	// phase since keys differ by phase prefix.
-	for _, sk := range []string{
-		gameSK(games.GamePhaseQualifying, 1, 1),
-		gameSK(games.GamePhasePlayoff, 1, 1),
+	// phase since keys differ by revision and phase.
+	for _, target := range []struct {
+		phase    games.GamePhase
+		revision int
+	}{
+		{games.GamePhaseQualifying, created.ActiveQualifyingRevision},
+		{games.GamePhasePlayoff, 0},
 	} {
 		key, err := attributevalue.MarshalMap(map[string]any{
-			"PK": gamePK(event.ID),
-			"SK": sk,
+			"PK": gamePK(event.ID, target.phase, target.revision),
+			"SK": gameSK(target.phase, 1, 1),
 		})
 		require.NoError(t, err)
 		out, err := dynamoClient.GetItem(ctx, &dynamodb.GetItemInput{
@@ -694,7 +569,7 @@ func TestUpdateGameChecked(t *testing.T) {
 			RegistrationCloseTime: time.Now().Add(-time.Hour).UTC(),
 			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM, Price: money.New(1000, "USD")}},
 			Version:               1,
-			Status:                events.EventStatusInProgress,
+			Phase:                 events.EventPhaseQualifying,
 		}
 	}
 
@@ -702,8 +577,13 @@ func TestUpdateGameChecked(t *testing.T) {
 		resetTable(ctx)
 		event := newOpenEvent()
 		require.NoError(t, db.CreateEvent(ctx, event))
-		game := testGame(event.ID, 1, games.GamePhaseQualifying, 1, 1)
-		require.NoError(t, db.CreateGames(ctx, event.ID, 1, []games.Game{game}))
+		createActiveGames(t, ctx, event.ID, []games.Game{
+			testGame(event.ID, 1, games.GamePhaseQualifying, 1, 1),
+		})
+		game := activeGame(t, ctx, event.ID, 1)
+
+		before, err := db.GetEvent(ctx, event.ID)
+		require.NoError(t, err)
 
 		game.Status = games.GameStatusCancelled
 		game.Version++
@@ -715,25 +595,31 @@ func TestUpdateGameChecked(t *testing.T) {
 
 		updatedEvent, err := db.GetEvent(ctx, event.ID)
 		require.NoError(t, err)
-		assert.Equal(t, event.Version+1, updatedEvent.Version, "result writes bump the event epoch")
+		assert.Equal(t, before.Version+1, updatedEvent.Version, "result writes bump the event version")
+		assert.Nil(t, updatedEvent.PendingQualifyingWrite)
+		assert.Equal(t, before.ActiveQualifyingRevision, updatedEvent.ActiveQualifyingRevision)
 	})
 
 	t.Run("refuses when event finalized", func(t *testing.T) {
 		resetTable(ctx)
 		event := newOpenEvent()
 		require.NoError(t, db.CreateEvent(ctx, event))
-		game := testGame(event.ID, 1, games.GamePhaseQualifying, 1, 1)
-		require.NoError(t, db.CreateGames(ctx, event.ID, 1, []games.Game{game}))
+		createActiveGames(t, ctx, event.ID, []games.Game{
+			testGame(event.ID, 1, games.GamePhaseQualifying, 1, 1),
+		})
 
-		// Finalize after the schedule exists: the schedule write barrier now
-		// also refuses to seed rows into a finalized event.
-		event.Status = events.EventStatusFinalized
-		event.Version++
-		require.NoError(t, db.UpdateEvent(ctx, event))
+		// Finalize after the schedule exists: the result write barrier now
+		// refuses rows into a finalized event.
+		current, err := db.GetEvent(ctx, event.ID)
+		require.NoError(t, err)
+		current.Phase = events.EventPhaseFinalized
+		current.Version++
+		require.NoError(t, db.UpdateEvent(ctx, current))
 
+		game := activeGame(t, ctx, event.ID, 1)
 		game.Status = games.GameStatusCancelled
 		game.Version++
-		err := db.UpdateGameChecked(ctx, event.ID, game)
+		err = db.UpdateGameChecked(ctx, event.ID, game)
 		require.Error(t, err)
 		var gameErr *games.Error
 		require.ErrorAs(t, err, &gameErr)
@@ -744,8 +630,10 @@ func TestUpdateGameChecked(t *testing.T) {
 		resetTable(ctx)
 		event := newOpenEvent()
 		require.NoError(t, db.CreateEvent(ctx, event))
-		game := testGame(event.ID, 1, games.GamePhaseQualifying, 1, 1)
-		require.NoError(t, db.CreateGames(ctx, event.ID, 1, []games.Game{game}))
+		createActiveGames(t, ctx, event.ID, []games.Game{
+			testGame(event.ID, 1, games.GamePhaseQualifying, 1, 1),
+		})
+		game := activeGame(t, ctx, event.ID, 1)
 
 		game.Status = games.GameStatusCancelled
 		game.Version = 99
@@ -767,43 +655,32 @@ func TestUpdateGameChecked(t *testing.T) {
 func TestUpdateGameCheckedRejectsRegeneratedSlot(t *testing.T) {
 	ctx := context.Background()
 
-	// regeneratedSlot is the reviewer's interleaving, faithful to the handler
-	// order: create the original row, count it in LastGameNo, read it for a
-	// result, then run Begin -> delete -> reserve -> create with a new gameNo
-	// at the same slot.
+	// A generation replaces the active revision. A result read before the
+	// replace still points at the old revision and old game, so it must lose
+	// the active-revision condition instead of overwriting the regenerated
+	// pairing or resurrecting its deleted gameNo.
 	regeneratedSlot := func(t *testing.T, eventID uuid.UUID) (stale games.Game, a, b, c, d uuid.UUID) {
 		t.Helper()
-		require.NoError(t, db.CreateEvent(ctx, testGameEvent(eventID, events.EventStatusInProgress)))
+		require.NoError(t, db.CreateEvent(ctx, testGameEvent(eventID, events.EventPhaseQualifying)))
 
 		a, b, c, d = uuid.New(), uuid.New(), uuid.New(), uuid.New()
 		oldGame := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
 		oldGame.SideA, oldGame.SideB = games.Side{TeamID: &a}, games.Side{TeamID: &b}
-		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{oldGame}))
+		createActiveGames(t, ctx, eventID, []games.Game{oldGame})
 
-		event, err := db.GetEvent(ctx, eventID)
-		require.NoError(t, err)
-		_, err = db.ReserveGameNumbers(ctx, eventID, event.Version, 1)
+		stale, err := db.GetGameByNumber(ctx, eventID, 1)
 		require.NoError(t, err)
 
-		stale, err = db.GetGameByNumber(ctx, eventID, 1)
-		require.NoError(t, err)
-
-		event, err = db.GetEvent(ctx, eventID)
-		require.NoError(t, err)
-		epoch, err := db.BeginScheduleWrite(ctx, eventID, event.Version)
-		require.NoError(t, err)
-		require.NoError(t, db.DeleteGames(ctx, eventID, epoch, []int{1}))
-		epoch, err = db.ReserveGameNumbers(ctx, eventID, epoch, 2)
-		require.NoError(t, err)
 		newGame := testGame(eventID, 2, games.GamePhaseQualifying, 1, 1)
 		newGame.SideA, newGame.SideB = games.Side{TeamID: &c}, games.Side{TeamID: &d}
-		require.NoError(t, db.CreateGames(ctx, eventID, epoch, []games.Game{newGame}))
+		createActiveGames(t, ctx, eventID, []games.Game{newGame})
 
 		// The regeneration really did land at the stale read's slot.
 		regenerated, err := db.GetGameByNumber(ctx, eventID, 2)
 		require.NoError(t, err)
 		require.Equal(t, stale.Round, regenerated.Round)
 		require.Equal(t, stale.Seq, regenerated.Seq)
+		require.NotEqual(t, stale.Revision, regenerated.Revision)
 		return stale, a, b, c, d
 	}
 
@@ -880,204 +757,171 @@ func TestUpdateGameCheckedRejectsRegeneratedSlot(t *testing.T) {
 	}
 }
 
-func TestBeginScheduleWrite(t *testing.T) {
+func TestReplaceBracket(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("bumps the event version and the schedule generation", func(t *testing.T) {
+	bracket := func(eventID uuid.UUID, firstGameNo int, seedIDs []uuid.UUID) []games.Game {
+		generated, err := games.GenerateSingleElimination(eventID, seedIDs)
+		require.NoError(t, err)
+		for i := range generated {
+			generated[i].GameNo = firstGameNo + i
+		}
+		return generated
+	}
+	snapshot := func(eventID uuid.UUID, version int, teams []uuid.UUID) games.BracketSnapshot {
+		qualifying := make([]games.TeamStanding, 0, len(teams))
+		seeds := make([]games.BracketSeed, 0, len(teams))
+		for i, teamID := range teams {
+			qualifying = append(qualifying, games.TeamStanding{
+				TeamRecord:     games.TeamRecord{TeamID: teamID, TeamName: uuid.NewString()},
+				QualifyingRank: i + 1,
+			})
+			seeds = append(seeds, games.BracketSeed{TeamID: teamID, Seed: i + 1, QualifyingRank: i + 1})
+		}
+		return games.BracketSnapshot{EventID: eventID, Version: version, Qualifying: qualifying, Seeds: seeds}
+	}
+
+	t.Run("commits phase, version, high-water mark, snapshot, and rows", func(t *testing.T) {
 		resetTable(ctx)
 		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 
-		epoch, err := db.BeginScheduleWrite(ctx, eventID, 1)
-		require.NoError(t, err)
-		assert.Equal(t, 2, epoch, "the grant returns the new event version")
-
-		got, err := db.GetEvent(ctx, eventID)
-		require.NoError(t, err)
-		assert.Equal(t, 2, got.Version, "the grant invalidates stale schedule writers")
-		assert.Equal(t, 1, got.ScheduleGeneration)
-
-		epoch, err = db.BeginScheduleWrite(ctx, eventID, epoch)
-		require.NoError(t, err)
-		assert.Equal(t, 3, epoch)
-		got, err = db.GetEvent(ctx, eventID)
-		require.NoError(t, err)
-		assert.Equal(t, 2, got.ScheduleGeneration)
-	})
-
-	t.Run("a stale version is a conflict", func(t *testing.T) {
-		resetTable(ctx)
-		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-
-		_, err := db.BeginScheduleWrite(ctx, eventID, 99)
-		require.Error(t, err)
-		var gameErr *games.Error
-		require.ErrorAs(t, err, &gameErr)
-		assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
-	})
-
-	t.Run("finalized events are refused", func(t *testing.T) {
-		resetTable(ctx)
-		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusFinalized)
-
-		_, err := db.BeginScheduleWrite(ctx, eventID, 1)
-		require.Error(t, err)
-		var gameErr *games.Error
-		require.ErrorAs(t, err, &gameErr)
-		assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
-	})
-}
-
-func TestBeginPlayoffWrite(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("sets the marker and bumps the event epochs", func(t *testing.T) {
-		resetTable(ctx)
-		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-
-		epoch, err := db.BeginPlayoffWrite(ctx, eventID, 1)
-		require.NoError(t, err)
-		assert.Equal(t, 2, epoch)
-
-		got, err := db.GetEvent(ctx, eventID)
-		require.NoError(t, err)
-		assert.Equal(t, 2, got.Version)
-		assert.Equal(t, 1, got.ScheduleGeneration)
-		assert.Equal(t, 1, got.PlayoffGeneration, "the first bracket generation sets the marker")
-	})
-
-	t.Run("a stale version is a conflict", func(t *testing.T) {
-		resetTable(ctx)
-		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-
-		_, err := db.BeginPlayoffWrite(ctx, eventID, 99)
-		require.Error(t, err)
-		var gameErr *games.Error
-		require.ErrorAs(t, err, &gameErr)
-		assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
-	})
-
-	t.Run("qualifying writes are locked after the marker", func(t *testing.T) {
-		resetTable(ctx)
-		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-
-		qualifying := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{qualifying}))
-
-		epoch, err := db.BeginPlayoffWrite(ctx, eventID, 1)
-		require.NoError(t, err)
-
-		_, err = db.BeginScheduleWrite(ctx, eventID, epoch)
-		require.Error(t, err)
-		var gameErr *games.Error
-		require.ErrorAs(t, err, &gameErr)
-		assert.Equal(t, games.REASON_QUALIFYING_LOCKED, gameErr.Reason)
-
-		created := testGame(eventID, 2, games.GamePhaseQualifying, 2, 1)
-		err = db.CreateScheduledGame(ctx, eventID, epoch, created)
-		require.Error(t, err)
-		require.ErrorAs(t, err, &gameErr)
-		assert.Equal(t, games.REASON_QUALIFYING_LOCKED, gameErr.Reason)
-
-		stored, err := db.GetGameByNumber(ctx, eventID, qualifying.GameNo)
-		require.NoError(t, err)
-		stored.Status = games.GameStatusCompleted
-		stored.ScoreA, stored.ScoreB = ptrInt(10), ptrInt(5)
-		stored.Version++
-		err = db.UpdateGameChecked(ctx, eventID, stored)
-		require.Error(t, err)
-		require.ErrorAs(t, err, &gameErr)
-		assert.Equal(t, games.REASON_QUALIFYING_LOCKED, gameErr.Reason)
-	})
-
-	t.Run("playoff schedule edits and deletes remain allowed", func(t *testing.T) {
-		resetTable(ctx)
-		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-
-		playoffA := testGame(eventID, 1, games.GamePhasePlayoff, 1, 1)
-		playoffB := testGame(eventID, 2, games.GamePhasePlayoff, 1, 2)
-		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{playoffA, playoffB}))
-
-		epoch, err := db.BeginPlayoffWrite(ctx, eventID, 1)
-		require.NoError(t, err)
-
-		stored, err := db.GetGameByNumber(ctx, eventID, playoffA.GameNo)
-		require.NoError(t, err)
-
-		// A stale playoff edit is still a version conflict, not a qualifying
-		// lock: the marker is deliberately absent from a PLAYOFF condition.
-		staleTeam := uuid.New()
-		staleEdit := stored
-		staleEdit.SideA = games.Side{TeamID: &staleTeam}
-		staleEdit.Version++
-		err = db.UpdateGameScheduleChecked(ctx, eventID, epoch-1, stored, staleEdit)
-		require.Error(t, err)
-		var staleErr *games.Error
-		require.ErrorAs(t, err, &staleErr)
-		assert.Equal(t, games.REASON_VERSION_CONFLICT, staleErr.Reason)
-
-		overrideTeam := uuid.New()
-		edited := stored
-		edited.SideA = games.Side{TeamID: &overrideTeam}
-		edited.Version++
-		require.NoError(t, db.UpdateGameScheduleChecked(ctx, eventID, epoch, stored, edited))
+		teams := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+		gamesToWrite := bracket(eventID, 1, teams)
+		lastGameNo := gamesToWrite[len(gamesToWrite)-1].GameNo
+		require.NoError(t, db.ReplaceBracket(ctx, eventID, 1, events.EventPhaseQualifying, snapshot(eventID, 2, teams), lastGameNo, gamesToWrite))
 
 		event, err := db.GetEvent(ctx, eventID)
 		require.NoError(t, err)
-		toDelete, err := db.GetGameByNumber(ctx, eventID, playoffB.GameNo)
+		assert.Equal(t, events.EventPhasePlayoffs, event.Phase)
+		assert.Equal(t, 2, event.Version)
+		assert.Equal(t, lastGameNo, event.LastGameNo)
+
+		storedSnapshot, ok, err := db.GetBracketSnapshot(ctx, eventID)
 		require.NoError(t, err)
-		require.NoError(t, db.DeleteScheduledGame(ctx, eventID, event.Version, toDelete))
+		require.True(t, ok)
+		assert.Equal(t, 2, storedSnapshot.Version)
+		assert.Len(t, storedSnapshot.Qualifying, 4)
+		assert.Len(t, storedSnapshot.Seeds, 4)
 
-		_, err = db.GetGameByNumber(ctx, eventID, playoffB.GameNo)
-		require.Error(t, err)
-		var gameErr *games.Error
-		require.ErrorAs(t, err, &gameErr)
-		assert.Equal(t, games.REASON_GAME_DOES_NOT_EXIST, gameErr.Reason)
-	})
-}
-
-func TestReserveGameNumbers(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("advances the high-water mark and the version", func(t *testing.T) {
-		resetTable(ctx)
-		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-
-		epoch, err := db.ReserveGameNumbers(ctx, eventID, 1, 120)
+		stored, err := db.ListGamesForEvent(ctx, eventID)
 		require.NoError(t, err)
-		assert.Equal(t, 2, epoch)
-
-		got, err := db.GetEvent(ctx, eventID)
-		require.NoError(t, err)
-		assert.Equal(t, 120, got.LastGameNo)
-
-		// Re-reserving the same value is allowed (monotone, not strictly).
-		_, err = db.ReserveGameNumbers(ctx, eventID, 2, 120)
-		require.NoError(t, err)
-		got, err = db.GetEvent(ctx, eventID)
-		require.NoError(t, err)
-		assert.Equal(t, 120, got.LastGameNo)
+		assert.Len(t, stored, len(gamesToWrite))
+		for _, g := range stored {
+			assert.Equal(t, games.GamePhasePlayoff, g.Phase)
+		}
 	})
 
-	t.Run("never moves backwards", func(t *testing.T) {
+	t.Run("regeneration replaces rows and snapshot", func(t *testing.T) {
 		resetTable(ctx)
 		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-		_, err := db.ReserveGameNumbers(ctx, eventID, 1, 50)
-		require.NoError(t, err)
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 
-		_, err = db.ReserveGameNumbers(ctx, eventID, 2, 40)
+		first := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+		firstBracket := bracket(eventID, 1, first)
+		require.NoError(t, db.ReplaceBracket(ctx, eventID, 1, events.EventPhaseQualifying,
+			snapshot(eventID, 2, first), firstBracket[len(firstBracket)-1].GameNo, firstBracket))
+
+		second := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+		secondBracket := bracket(eventID, 10, second)
+		require.NoError(t, db.ReplaceBracket(ctx, eventID, 2, events.EventPhasePlayoffs,
+			snapshot(eventID, 3, second), secondBracket[len(secondBracket)-1].GameNo, secondBracket))
+
+		event, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
+		assert.Equal(t, events.EventPhasePlayoffs, event.Phase)
+		assert.Equal(t, 3, event.Version)
+		assert.Equal(t, secondBracket[len(secondBracket)-1].GameNo, event.LastGameNo)
+
+		storedSnapshot, ok, err := db.GetBracketSnapshot(ctx, eventID)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Len(t, storedSnapshot.Seeds, 3, "the snapshot is replaced, not appended")
+
+		stored, err := db.ListGamesForEvent(ctx, eventID)
+		require.NoError(t, err)
+		require.Len(t, stored, len(secondBracket), "the previous bracket rows are removed in the same transaction")
+		for _, g := range stored {
+			assert.GreaterOrEqual(t, g.GameNo, 10)
+		}
+	})
+
+	t.Run("a stale version is a conflict", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+
+		teams := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+		generated := bracket(eventID, 1, teams)
+		err := db.ReplaceBracket(ctx, eventID, 99, events.EventPhaseQualifying,
+			snapshot(eventID, 100, teams), generated[len(generated)-1].GameNo, generated)
 		require.Error(t, err)
 		var gameErr *games.Error
 		require.ErrorAs(t, err, &gameErr)
 		assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
+
+		event, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
+		assert.Equal(t, events.EventPhaseQualifying, event.Phase)
+	})
+
+	t.Run("a phase mismatch is a conflict", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+
+		teams := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+		generated := bracket(eventID, 1, teams)
+		err := db.ReplaceBracket(ctx, eventID, 1, events.EventPhasePlayoffs,
+			snapshot(eventID, 2, teams), generated[len(generated)-1].GameNo, generated)
+		require.Error(t, err)
+		var gameErr *games.Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
+	})
+
+	t.Run("qualifying writes are locked after the bracket commit", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+
+		teams := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+		generated := bracket(eventID, 1, teams)
+		require.NoError(t, db.ReplaceBracket(ctx, eventID, 1, events.EventPhaseQualifying,
+			snapshot(eventID, 2, teams), generated[len(generated)-1].GameNo, generated))
+
+		err := db.BeginQualifyingWrite(ctx, eventID, 2, games.PendingQualifyingWrite{
+			JobID:         uuid.New(),
+			BaseRevision:  0,
+			NewRevision:   3,
+			NewLastGameNo: 20,
+		})
+		require.Error(t, err)
+		var gameErr *games.Error
+		require.ErrorAs(t, err, &gameErr)
+		assert.Equal(t, games.REASON_QUALIFYING_LOCKED, gameErr.Reason)
+	})
+
+	t.Run("playoff schedule edits remain allowed after the commit", func(t *testing.T) {
+		resetTable(ctx)
+		eventID := uuid.New()
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+
+		teams := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+		generated := bracket(eventID, 1, teams)
+		require.NoError(t, db.ReplaceBracket(ctx, eventID, 1, events.EventPhaseQualifying,
+			snapshot(eventID, 2, teams), generated[len(generated)-1].GameNo, generated))
+
+		event, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
+		stored, err := db.GetGameByNumber(ctx, eventID, generated[1].GameNo)
+		require.NoError(t, err)
+		require.Equal(t, games.GameStatusScheduled, stored.Status)
+		edited := stored
+		notes := "court 2"
+		edited.Notes = &notes
+		edited.Version++
+		require.NoError(t, db.UpdateGameScheduleChecked(ctx, eventID, event.Version, stored, edited))
 	})
 }
 
@@ -1085,7 +929,7 @@ func TestCreateScheduledGameIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	resetTable(ctx)
 	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 
 	first := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
 	require.NoError(t, db.CreateScheduledGame(ctx, eventID, 1, first))
@@ -1120,7 +964,7 @@ func TestScheduledGameNumbersAreNotRecycledAfterDelete(t *testing.T) {
 	ctx := context.Background()
 	resetTable(ctx)
 	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 
 	first := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
 	require.NoError(t, db.CreateScheduledGame(ctx, eventID, 1, first))
@@ -1145,96 +989,25 @@ func TestDeleteScheduledGameRefusesResults(t *testing.T) {
 	ctx := context.Background()
 	resetTable(ctx)
 	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 
-	game := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
+	createActiveGames(t, ctx, eventID, []games.Game{
+		testGame(eventID, 1, games.GamePhaseQualifying, 1, 1),
+	})
+	game := activeGame(t, ctx, eventID, 1)
 
 	game.Status = games.GameStatusCompleted
 	game.ScoreA, game.ScoreB = ptrInt(10), ptrInt(5)
 	game.Version = 2
 	require.NoError(t, db.UpdateGameChecked(ctx, eventID, game))
 
-	err := db.DeleteScheduledGame(ctx, eventID, 1, game)
+	event, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	err = db.DeleteScheduledGame(ctx, eventID, event.Version, game)
 	require.Error(t, err, "a result row is never deletable")
 	got, err := db.GetGameByNumber(ctx, eventID, 1)
 	require.NoError(t, err)
 	assert.Equal(t, games.GameStatusCompleted, got.Status)
-}
-
-func TestDeleteGamesRefusesAProtectedResultAtChunkScale(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-
-	// 120 rows means the delete spans two transactions (99 + 21). The result
-	// sits in the second chunk; the pre-delete read refuses the whole set
-	// before any chunk runs, so nothing is destroyed.
-	var batch []games.Game
-	var gameNos []int
-	for i := 0; i < 120; i++ {
-		g := testGame(eventID, i+1, games.GamePhaseQualifying, i/10+1, i%10+1)
-		batch = append(batch, g)
-		gameNos = append(gameNos, g.GameNo)
-	}
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, batch))
-
-	protected := batch[110]
-	protected.Status = games.GameStatusCompleted
-	protected.ScoreA, protected.ScoreB = ptrInt(10), ptrInt(5)
-	protected.Version = 2
-	require.NoError(t, db.UpdateGameChecked(ctx, eventID, protected))
-
-	// The result write bumped the event epoch from the CreateGames version.
-	err := db.DeleteGames(ctx, eventID, 2, gameNos)
-	require.Error(t, err)
-	var gameErr *games.Error
-	require.ErrorAs(t, err, &gameErr)
-	assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
-
-	got, err := db.ListGamesForEvent(ctx, eventID)
-	require.NoError(t, err)
-	assert.Len(t, got, 120, "a refused delete set destroys nothing")
-
-	// Recovery: the unplayed leftovers are sweepable; the result stays.
-	var unplayed []int
-	for _, g := range batch {
-		if g.GameNo != protected.GameNo {
-			unplayed = append(unplayed, g.GameNo)
-		}
-	}
-	require.NoError(t, db.DeleteGames(ctx, eventID, 2, unplayed))
-	got, err = db.ListGamesForEvent(ctx, eventID)
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	assert.Equal(t, protected.GameNo, got[0].GameNo)
-	assert.Equal(t, games.GameStatusCompleted, got[0].Status)
-}
-
-func TestCreateGamesRefusesAResultSlot(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-
-	a, b := uuid.New(), uuid.New()
-	completed := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-	completed.Status = games.GameStatusCompleted
-	completed.SideA, completed.SideB = games.Side{TeamID: &a}, games.Side{TeamID: &b}
-	completed.ScoreA, completed.ScoreB = ptrInt(10), ptrInt(5)
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{completed}))
-
-	overwrite := testGame(eventID, 2, games.GamePhaseQualifying, 1, 1)
-	err := db.CreateGames(ctx, eventID, 1, []games.Game{overwrite})
-	require.Error(t, err)
-	var gameErr *games.Error
-	require.ErrorAs(t, err, &gameErr)
-	assert.Equal(t, games.REASON_SLOT_OCCUPIED, gameErr.Reason)
-
-	got, err := db.GetGameByNumber(ctx, eventID, 1)
-	require.NoError(t, err)
-	assert.Equal(t, games.GameStatusCompleted, got.Status, "the result is preserved")
 }
 
 func TestUpdateGameScheduleCheckedMovesChangedPosition(t *testing.T) {
@@ -1243,17 +1016,21 @@ func TestUpdateGameScheduleCheckedMovesChangedPosition(t *testing.T) {
 	t.Run("round and seq edits rewrite the sort key without duplicating", func(t *testing.T) {
 		resetTable(ctx)
 		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 		a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 		game := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
 		game.SideA, game.SideB = games.Side{TeamID: &a}, games.Side{TeamID: &b}
-		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
+		createActiveGames(t, ctx, eventID, []games.Game{game})
+		game = activeGame(t, ctx, eventID, 1)
+
+		before, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
 
 		moved := game
 		moved.Round, moved.Seq = 2, 1
 		moved.SideA, moved.SideB = games.Side{TeamID: &c}, games.Side{TeamID: &d}
 		moved.Version++
-		require.NoError(t, db.UpdateGameScheduleChecked(ctx, eventID, 1, game, moved))
+		require.NoError(t, db.UpdateGameScheduleChecked(ctx, eventID, before.Version, game, moved))
 
 		got, err := db.ListGamesForEvent(ctx, eventID)
 		require.NoError(t, err)
@@ -1265,21 +1042,27 @@ func TestUpdateGameScheduleCheckedMovesChangedPosition(t *testing.T) {
 
 		event, err := db.GetEvent(ctx, eventID)
 		require.NoError(t, err)
-		assert.Equal(t, 2, event.Version, "the edit grants a new schedule epoch")
+		assert.Equal(t, before.Version+1, event.Version, "the edit advances the event version")
+		assert.Nil(t, event.PendingQualifyingWrite)
 	})
 
 	t.Run("moving onto an occupied position is a slot conflict", func(t *testing.T) {
 		resetTable(ctx)
 		eventID := uuid.New()
-		seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
-		moving := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-		occupant := testGame(eventID, 2, games.GamePhaseQualifying, 1, 2)
-		require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{moving, occupant}))
+		seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+		createActiveGames(t, ctx, eventID, []games.Game{
+			testGame(eventID, 1, games.GamePhaseQualifying, 1, 1),
+			testGame(eventID, 2, games.GamePhaseQualifying, 1, 2),
+		})
+		moving := activeGame(t, ctx, eventID, 1)
+
+		before, err := db.GetEvent(ctx, eventID)
+		require.NoError(t, err)
 
 		moved := moving
 		moved.Seq = 2
 		moved.Version++
-		err := db.UpdateGameScheduleChecked(ctx, eventID, 1, moving, moved)
+		err = db.UpdateGameScheduleChecked(ctx, eventID, before.Version, moving, moved)
 		require.Error(t, err)
 		var gameErr *games.Error
 		require.ErrorAs(t, err, &gameErr)
@@ -1295,13 +1078,14 @@ func TestUpdateGameFormatChecked(t *testing.T) {
 	ctx := context.Background()
 	resetTable(ctx)
 	eventID := uuid.New()
-	seedGameEvent(t, ctx, eventID, events.EventStatusInProgress)
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 
-	game := testGame(eventID, 1, games.GamePhaseQualifying, 1, 1)
-	require.NoError(t, db.CreateGames(ctx, eventID, 1, []games.Game{game}))
+	createActiveGames(t, ctx, eventID, []games.Game{
+		testGame(eventID, 1, games.GamePhaseQualifying, 1, 1),
+	})
 
 	// A completed game proves format metadata is independent of results.
-	completed := game
+	completed := activeGame(t, ctx, eventID, 1)
 	completed.Status = games.GameStatusCompleted
 	completed.ScoreA, completed.ScoreB = ptrInt(10), ptrInt(2)
 	completed.Version = 2
@@ -1320,7 +1104,7 @@ func TestUpdateGameFormatChecked(t *testing.T) {
 		Notes:            &notes,
 	}
 	stored.Version++
-	require.NoError(t, db.UpdateGameFormatChecked(ctx, eventID, stored))
+	require.NoError(t, db.UpdateGameFormatChecked(ctx, eventID, before.Version, stored))
 
 	got, err := db.GetGameByNumber(ctx, eventID, 1)
 	require.NoError(t, err)
@@ -1333,26 +1117,174 @@ func TestUpdateGameFormatChecked(t *testing.T) {
 
 	after, err := db.GetEvent(ctx, eventID)
 	require.NoError(t, err)
-	assert.Equal(t, before.Version, after.Version, "format writes do not bump the event version")
+	assert.Equal(t, before.Version+1, after.Version, "format writes bump the event version atomically")
 
-	// A stale row version loses the conditional write.
-	err = db.UpdateGameFormatChecked(ctx, eventID, stored)
+	// A stale event version loses the conditional write.
+	err = db.UpdateGameFormatChecked(ctx, eventID, before.Version, stored)
 	require.Error(t, err)
 	var gameErr *games.Error
 	require.ErrorAs(t, err, &gameErr)
 	assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
 
+	// A qualifying row cannot be formatted once the event is in PLAYOFFS.
+	shifted, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	shifted.Phase = events.EventPhasePlayoffs
+	shifted.Version++
+	require.NoError(t, db.UpdateEvent(ctx, shifted))
+
+	blocked := got
+	blocked.Version++
+	err = db.UpdateGameFormatChecked(ctx, eventID, shifted.Version, blocked)
+	require.Error(t, err)
+	require.ErrorAs(t, err, &gameErr)
+	assert.Equal(t, games.REASON_QUALIFYING_LOCKED, gameErr.Reason)
+
 	// Finalization closes the format path as well.
 	finalized, err := db.GetEvent(ctx, eventID)
 	require.NoError(t, err)
-	finalized.Status = events.EventStatusFinalized
+	finalized.Phase = events.EventPhaseFinalized
 	finalized.Version++
 	require.NoError(t, db.UpdateEvent(ctx, finalized))
 
 	next := got
 	next.Version++
-	err = db.UpdateGameFormatChecked(ctx, eventID, next)
+	err = db.UpdateGameFormatChecked(ctx, eventID, finalized.Version, next)
 	require.Error(t, err)
 	require.ErrorAs(t, err, &gameErr)
 	assert.Equal(t, games.REASON_EVENT_FINALIZED, gameErr.Reason)
+}
+
+func TestUpdateGameFormatCheckedRequiresPlayoffPhase(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+	eventID := uuid.New()
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+
+	game := testGame(eventID, 1, games.GamePhasePlayoff, 1, 1)
+	createActiveGames(t, ctx, eventID, []games.Game{game})
+
+	stored, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	stored.Version++
+	err = db.UpdateGameFormatChecked(ctx, eventID, 1, stored)
+	require.Error(t, err)
+	var gameErr *games.Error
+	require.ErrorAs(t, err, &gameErr)
+	assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
+
+	event, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	event.Phase = events.EventPhasePlayoffs
+	event.Version++
+	require.NoError(t, db.UpdateEvent(ctx, event))
+
+	notes := "bracket rule"
+	stored.MatchFormat = &games.MatchFormat{Notes: &notes}
+	require.NoError(t, db.UpdateGameFormatChecked(ctx, eventID, event.Version, stored))
+	after, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	assert.Equal(t, event.Version+1, after.Version)
+}
+
+func TestUpdateGameScheduleCheckedRejectsPlayedRow(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+	eventID := uuid.New()
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+
+	createActiveGames(t, ctx, eventID, []games.Game{
+		testGame(eventID, 1, games.GamePhaseQualifying, 1, 1),
+	})
+
+	completed := activeGame(t, ctx, eventID, 1)
+	completed.Status = games.GameStatusCompleted
+	completed.ScoreA, completed.ScoreB = ptrInt(10), ptrInt(5)
+	completed.Version = 2
+	require.NoError(t, db.UpdateGameChecked(ctx, eventID, completed))
+
+	stored, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	require.Equal(t, games.GameStatusCompleted, stored.Status)
+
+	// A caller that lies about the stored status still fails the row's
+	// structural Status=SCHEDULED condition.
+	fakeStored := stored
+	fakeStored.Status = games.GameStatusScheduled
+	fakeStored.ScoreA, fakeStored.ScoreB = nil, nil
+	fakeStored.ForfeitSide = nil
+	notes := "must not land"
+	updated := fakeStored
+	updated.Notes = &notes
+	updated.Version = fakeStored.Version + 1
+
+	event, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	err = db.UpdateGameScheduleChecked(ctx, eventID, event.Version, fakeStored, updated)
+	require.Error(t, err)
+	var gameErr *games.Error
+	require.ErrorAs(t, err, &gameErr)
+	assert.Equal(t, games.REASON_VERSION_CONFLICT, gameErr.Reason)
+
+	got, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, games.GameStatusCompleted, got.Status)
+	assert.Nil(t, got.Notes)
+}
+
+func TestUpdateGameScheduleCheckedPlayoffMetadataOnly(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+	eventID := uuid.New()
+	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
+
+	game := testGame(eventID, 1, games.GamePhasePlayoff, 1, 1)
+	createActiveGames(t, ctx, eventID, []games.Game{game})
+
+	event, err := db.GetEvent(ctx, eventID)
+	require.NoError(t, err)
+	event.Phase = events.EventPhasePlayoffs
+	event.Version++
+	require.NoError(t, db.UpdateEvent(ctx, event))
+
+	stored, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	originalSide := *stored.SideA.TeamID
+
+	// Even a caller that supplies rebuilt sides cannot reach them: the
+	// PLAYOFF persistence path updates metadata only.
+	rebuiltTeam := uuid.New()
+	fakeStored := stored
+	fakeStored.SideA = games.Side{TeamID: &rebuiltTeam}
+	notes := "court 3"
+	start := time.Now().UTC().Truncate(time.Second)
+	updated := fakeStored
+	updated.Notes = &notes
+	updated.StartTime = &start
+	updated.Version = fakeStored.Version + 1
+	require.NoError(t, db.UpdateGameScheduleChecked(ctx, eventID, event.Version, fakeStored, updated))
+
+	got, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	require.NotNil(t, got.SideA.TeamID)
+	assert.Equal(t, originalSide, *got.SideA.TeamID, "the narrow update leaves server-owned sides untouched")
+	require.NotNil(t, got.Notes)
+	assert.Equal(t, notes, *got.Notes)
+	require.NotNil(t, got.StartTime)
+	assert.WithinDuration(t, start, *got.StartTime, time.Second)
+	assert.Equal(t, stored.Version+1, got.Version)
+
+	// Moving a bracket row is rejected before any write.
+	moved := got
+	moved.Round++
+	moved.Version++
+	err = db.UpdateGameScheduleChecked(ctx, eventID, event.Version, got, moved)
+	require.Error(t, err)
+	var gameErr *games.Error
+	require.ErrorAs(t, err, &gameErr)
+	assert.Equal(t, games.REASON_INVALID_SCHEDULE, gameErr.Reason)
+
+	unchanged, err := db.GetGameByNumber(ctx, eventID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, got.Version, unchanged.Version)
 }

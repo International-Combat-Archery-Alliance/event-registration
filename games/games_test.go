@@ -382,3 +382,99 @@ func TestMatchFormatValidation(t *testing.T) {
 		assert.Error(t, game.Validate())
 	})
 }
+
+func TestValidatePlayoffSideOverride(t *testing.T) {
+	a, b := testTeams()
+	c := uuid.New()
+	next := uuid.New()
+
+	base := validScheduledGame()
+	base.Phase = GamePhasePlayoff
+	base.Round = 2
+	base.Seq = 1
+	base.SideA = Side{TeamID: &a, Seed: intPtr(1)}
+	base.SideB = Side{TeamID: &b, Seed: intPtr(2)}
+	base.NextGameID = &next
+	base.NextGameSlot = slotPtr(GameSlotA)
+	base.Version = 3
+
+	changed := base
+	changed.SideA = Side{TeamID: &c, Seed: intPtr(3)}
+	changed.Version = 4
+	require.NoError(t, ValidatePlayoffSideOverride(base, changed))
+
+	cleared := changed
+	cleared.SideA = Side{}
+	require.NoError(t, ValidatePlayoffSideOverride(base, cleared))
+
+	sameSide := changed
+	sameSide.SideB = Side{TeamID: &c, Seed: intPtr(3)}
+	require.ErrorContains(t, ValidatePlayoffSideOverride(base, sameSide), "distinct")
+
+	byeChange := base
+	byeChange.SideA.IsBye = true
+	byeChange.SideA.TeamID = nil
+	byeChange.Version = 4
+	require.ErrorContains(t, ValidatePlayoffSideOverride(base, byeChange), "cannot be turned into byes")
+
+	byeStored := base
+	byeStored.SideA = Side{IsBye: true}
+	byeChanged := byeStored
+	byeChanged.SideA = Side{TeamID: &c}
+	byeChanged.Version = 4
+	require.ErrorContains(t, ValidatePlayoffSideOverride(byeStored, byeChanged), "bye sides cannot be overridden")
+
+	moved := changed
+	moved.Round = 3
+	require.ErrorContains(t, ValidatePlayoffSideOverride(base, moved), "round and position")
+
+	relinked := changed
+	other := uuid.New()
+	relinked.NextGameID = &other
+	require.ErrorContains(t, ValidatePlayoffSideOverride(base, relinked), "feeder links")
+}
+
+func TestPendingQualifyingWriteValidate(t *testing.T) {
+	valid := PendingQualifyingWrite{
+		JobID:         uuid.New(),
+		BaseRevision:  2,
+		NewRevision:   4,
+		NewLastGameNo: 10,
+	}
+	require.NoError(t, valid.Validate(3))
+
+	noJob := valid
+	noJob.JobID = uuid.Nil
+	require.ErrorContains(t, noJob.Validate(3), "job id")
+
+	notNewer := valid
+	notNewer.NewRevision = notNewer.BaseRevision
+	require.ErrorContains(t, notNewer.Validate(3), "newer revision")
+
+	notNext := valid
+	notNext.NewRevision = 5
+	require.ErrorContains(t, notNext.Validate(3), "next event version")
+
+	negativeHighWater := valid
+	negativeHighWater.NewLastGameNo = -1
+	require.ErrorContains(t, negativeHighWater.Validate(3), "cannot be negative")
+}
+
+func TestValidateQualifyingStage(t *testing.T) {
+	eventID := uuid.New()
+	game := validScheduledGame()
+	game.EventID = eventID
+	require.NoError(t, ValidateQualifyingStage(eventID, []Game{game}))
+
+	otherEvent := game
+	otherEvent.EventID = uuid.New()
+	require.ErrorContains(t, ValidateQualifyingStage(eventID, []Game{otherEvent}), "different event")
+
+	playoff := game
+	playoff.Phase = GamePhasePlayoff
+	require.ErrorContains(t, ValidateQualifyingStage(eventID, []Game{playoff}), "only QUALIFYING")
+
+	malformed := game
+	malformed.GameNo = 0
+	require.Error(t, ValidateQualifyingStage(eventID, []Game{malformed}))
+}

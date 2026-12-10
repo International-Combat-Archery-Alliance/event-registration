@@ -126,7 +126,7 @@ func (a *API) DeleteEventsV1EventIdTeamsTeamId(ctx context.Context, request Dele
 			Message: "Event not found",
 		}, nil
 	}
-	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
 		return DeleteEventsV1EventIdTeamsTeamId409JSONResponse{
 			Code:    Conflict,
 			Message: "Event is FINALIZED; participation locked",
@@ -225,7 +225,7 @@ func (a *API) PostEventsV1EventIdTeamsTeamIdSeed(ctx context.Context, request Po
 		}, nil
 	}
 
-	if event.Status.NormalizeDefault() == events.EventStatusFinalized {
+	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
 		return PostEventsV1EventIdTeamsTeamIdSeed409JSONResponse{
 			Code:    Conflict,
 			Message: "Event is FINALIZED; standings locked",

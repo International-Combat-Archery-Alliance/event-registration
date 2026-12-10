@@ -20,7 +20,7 @@ func TestManualGameSidesMustBeConfirmedParticipants(t *testing.T) {
 		var created bool
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 				return nil, nil
@@ -62,7 +62,7 @@ func TestManualGameSidesMustBeConfirmedParticipants(t *testing.T) {
 		var written bool
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, id uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil

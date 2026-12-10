@@ -18,11 +18,11 @@ func TestGenerateConcurrentScheduleChange(t *testing.T) {
 	teamIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
 	a, b := uuid.New(), uuid.New()
 
-	var deleted, created bool
+	var staged, committed bool
 	format, replace := ROUNDROBIN, true
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+			return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 		},
 		ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 			return confirmedParticipations(eventID, teamIDs), nil
@@ -30,15 +30,15 @@ func TestGenerateConcurrentScheduleChange(t *testing.T) {
 		ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 			return []games.Game{scheduledGame(eventID, 1, 1, 1, a, b)}, nil
 		},
-		BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
-			return 0, games.NewVersionConflictError("another writer got there first", nil)
+		BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error {
+			return games.NewVersionConflictError("another writer got there first", nil)
 		},
-		DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-			deleted = true
+		StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+			staged = true
 			return nil
 		},
-		CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-			created = true
+		CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error {
+			committed = true
 			return nil
 		},
 	}
@@ -53,14 +53,14 @@ func TestGenerateConcurrentScheduleChange(t *testing.T) {
 	default:
 		t.Fatalf("unexpected response type: %T", resp)
 	}
-	assert.False(t, deleted, "a failed epoch grant must run before any delete")
-	assert.False(t, created)
+	assert.False(t, staged, "a failed begin must run before any staging")
+	assert.False(t, committed, "a failed begin must run before commit")
 }
 
 // TestGenerateFailureDoesNotTakeTheEpochGrant pins the ordering: validation
-// (cheap guards and buildSchedule) runs before BeginScheduleWrite, so a
-// refused generate does not bump the event Version or ScheduleGeneration.
-// Only the writes need exclusivity.
+// (cheap guards and buildSchedule) runs before BeginQualifyingWrite, so a
+// refused generate does not bump the event Version or install a pending job.
+// Only the staged write needs exclusivity.
 func TestGenerateFailureDoesNotTakeTheEpochGrant(t *testing.T) {
 	eventID := uuid.New()
 	sixTeams := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
@@ -75,19 +75,19 @@ func TestGenerateFailureDoesNotTakeTheEpochGrant(t *testing.T) {
 	}{
 		{
 			name:           "registration still open",
-			event:          gamesTestEvent(eventID, events.EventStatusInProgress, time.Hour),
+			event:          gamesTestEvent(eventID, events.EventPhaseQualifying, time.Hour),
 			participations: confirmedParticipations(eventID, sixTeams),
 			body:           GenerateRequest{Format: ROUNDROBIN},
 		},
 		{
-			name:           "event not IN_PROGRESS",
-			event:          gamesTestEvent(eventID, events.EventStatusOpened, -time.Hour),
+			name:           "event not QUALIFYING",
+			event:          gamesTestEvent(eventID, events.EventPhaseSetup, -time.Hour),
 			participations: confirmedParticipations(eventID, sixTeams),
 			body:           GenerateRequest{Format: ROUNDROBIN},
 		},
 		{
 			name:  "no CONFIRMED teams",
-			event: gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour),
+			event: gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour),
 			participations: []teams.Participation{{
 				EventID: eventID, TeamID: uuid.New(),
 				Status: teams.ParticipationStatusRegistered, Version: 1,
@@ -96,20 +96,20 @@ func TestGenerateFailureDoesNotTakeTheEpochGrant(t *testing.T) {
 		},
 		{
 			name:           "existing games without replace",
-			event:          gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour),
+			event:          gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour),
 			participations: confirmedParticipations(eventID, sixTeams),
 			existing:       []games.Game{scheduledGame(eventID, 1, 1, 1, a, b)},
 			body:           GenerateRequest{Format: ROUNDROBIN},
 		},
 		{
 			name:           "unknown format",
-			event:          gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour),
+			event:          gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour),
 			participations: confirmedParticipations(eventID, sixTeams),
 			body:           GenerateRequest{Format: "NOPE"},
 		},
 		{
 			name:           "field too small for the format",
-			event:          gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour),
+			event:          gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour),
 			participations: confirmedParticipations(eventID, []uuid.UUID{uuid.New()}),
 			body:           GenerateRequest{Format: ROUNDROBIN},
 		},
@@ -117,7 +117,7 @@ func TestGenerateFailureDoesNotTakeTheEpochGrant(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var granted, deleted, created bool
+			var granted, staged, committed bool
 			mock := &mockDB{
 				GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 					return tc.event, nil
@@ -128,16 +128,16 @@ func TestGenerateFailureDoesNotTakeTheEpochGrant(t *testing.T) {
 				ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 					return tc.existing, nil
 				},
-				BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
+				BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error {
 					granted = true
-					return expectedVersion + 1, nil
-				},
-				DeleteGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameNos []int) error {
-					deleted = true
 					return nil
 				},
-				CreateGamesFunc: func(ctx context.Context, eventID uuid.UUID, epochVersion int, gameList []games.Game) error {
-					created = true
+				StageQualifyingGamesFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite, gameList []games.Game) error {
+					staged = true
+					return nil
+				},
+				CommitQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, pending games.PendingQualifyingWrite) error {
+					committed = true
 					return nil
 				},
 				GetTeamFunc: testTeamNames(),
@@ -150,9 +150,9 @@ func TestGenerateFailureDoesNotTakeTheEpochGrant(t *testing.T) {
 			default:
 				t.Fatalf("a refused generate must not succeed: %T", resp)
 			}
-			assert.False(t, granted, "a refused generate must not take the epoch grant")
-			assert.False(t, deleted, "a refused generate must not delete")
-			assert.False(t, created, "a refused generate must not write")
+			assert.False(t, granted, "a refused generate must not begin a pending job")
+			assert.False(t, staged, "a refused generate must not stage rows")
+			assert.False(t, committed, "a refused generate must not commit")
 		})
 	}
 }
@@ -170,7 +170,7 @@ func TestSingleRowScheduleWritesFoldTheGuard(t *testing.T) {
 		separateGuardCalled := new(bool)
 		return &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-				return gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour), nil
+				return gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour), nil
 			},
 			GetGameByNumberFunc: func(ctx context.Context, eventID uuid.UUID, gameNo int) (games.Game, error) {
 				return stored, nil
@@ -178,9 +178,9 @@ func TestSingleRowScheduleWritesFoldTheGuard(t *testing.T) {
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return confirmedParticipations(eventID, []uuid.UUID{a, b, c, d}), nil
 			},
-			BeginScheduleWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int) (int, error) {
+			BeginQualifyingWriteFunc: func(ctx context.Context, eventID uuid.UUID, expectedVersion int, pending games.PendingQualifyingWrite) error {
 				*separateGuardCalled = true
-				return expectedVersion + 1, nil
+				return nil
 			},
 			GetTeamFunc: testTeamNames(),
 		}, separateGuardCalled
@@ -258,7 +258,7 @@ func TestDuplicateMintedGameNoIsRejected(t *testing.T) {
 	stored := map[int]games.Game{}
 	mock := &mockDB{
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
-			event := gamesTestEvent(eventID, events.EventStatusInProgress, -time.Hour)
+			event := gamesTestEvent(eventID, events.EventPhaseQualifying, -time.Hour)
 			event.Version = eventVersion
 			event.LastGameNo = lastGameNo
 			return event, nil

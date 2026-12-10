@@ -434,12 +434,75 @@ func sideAt(g Game, slot GameSlot) Side {
 	}
 }
 
+// recordedPlayoffResult reports whether a playoff status is a recorded result
+// that cannot be replaced in place.
+func recordedPlayoffResult(s GameStatus) bool {
+	switch s {
+	case GameStatusCompleted, GameStatusForfeit, GameStatusDoubleForfeit:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidatePlayoffResultChange enforces the reverse-order correction protocol
+// for playoff rows: a system BYE is immutable, a recorded result may only be
+// retracted with CANCELLED, and a retraction is refused while an immediate
+// consumer is live or already carries a record.
+func ValidatePlayoffResultChange(bracket []Game, stored, updated Game) error {
+	if stored.Phase != GamePhasePlayoff {
+		return nil
+	}
+	if stored.Status == GameStatusBye {
+		if updated.Status == GameStatusBye {
+			return nil
+		}
+		return NewResultLockedError(fmt.Sprintf("playoff BYE game %d is immutable", stored.GameNo), nil)
+	}
+	if !recordedPlayoffResult(stored.Status) {
+		return nil
+	}
+	if updated.Status != GameStatusCancelled {
+		return NewResultLockedError(
+			fmt.Sprintf("game %d already has a recorded playoff result; retract it with CANCELLED before re-entering", stored.GameNo), nil)
+	}
+
+	byID := make(map[uuid.UUID]Game, len(bracket))
+	for _, g := range bracket {
+		byID[g.ID] = g
+	}
+	for _, consumerID := range immediateConsumers(stored) {
+		consumer, ok := byID[consumerID]
+		if !ok {
+			continue
+		}
+		if consumer.Status == GameStatusInProgress || recordedPlayoffResult(consumer.Status) {
+			return NewResultLockedError(
+				fmt.Sprintf("cannot retract game %d while downstream game %d is %s; retract it first", stored.GameNo, consumer.GameNo, consumer.Status), nil)
+		}
+	}
+	return nil
+}
+
+func immediateConsumers(g Game) []uuid.UUID {
+	var ids []uuid.UUID
+	if g.NextGameID != nil {
+		ids = append(ids, *g.NextGameID)
+	}
+	if g.LoserNextGameID != nil {
+		ids = append(ids, *g.LoserNextGameID)
+	}
+	return ids
+}
+
 // PlanResultWrite returns the slot fills and champion change for recording
 // updated's result against bracket. Each ResultAdvancement carries the target
 // row as read from bracket and its current version. The provenance rules are
-// ResolveSlotChanges': a corrected result overwrites only this game's own
-// auto-fill, a retraction clears only this game's own auto-fill, and an admin
-// override is never touched.
+// ResolveSlotChanges': a retraction clears only this game's own auto-fill, and
+// an occupied slot is never overwritten. A CANCELLED target is unresolved and
+// may be filled or cleared during the retract/re-enter workflow; a target that
+// has started or recorded a result refuses changes, so a played downstream
+// game is never rewritten.
 func PlanResultWrite(bracket []Game, updated Game) ([]ResultAdvancement, ChampionChange, error) {
 	byID := make(map[uuid.UUID]Game, len(bracket))
 	for _, g := range bracket {
@@ -452,6 +515,10 @@ func PlanResultWrite(bracket []Game, updated Game) ([]ResultAdvancement, Champio
 		target, ok := byID[change.TargetID]
 		if !ok {
 			return nil, ChampionChange{}, fmt.Errorf("playoff advancement target %s not found", change.TargetID)
+		}
+		if target.Status != GameStatusScheduled && target.Status != GameStatusCancelled {
+			return nil, ChampionChange{}, NewResultLockedError(
+				fmt.Sprintf("cannot change game %d while downstream game %d is %s; retract downstream results first", updated.GameNo, target.GameNo, target.Status), nil)
 		}
 
 		switch change.Slot {
@@ -489,6 +556,109 @@ func PlanResultWrite(bracket []Game, updated Game) ([]ResultAdvancement, Champio
 	return advances, champion, nil
 }
 
+// PlayoffSideEdit describes one side of an admin override. A nil TeamID clears
+// the side to TBD.
+type PlayoffSideEdit struct {
+	TeamID *uuid.UUID
+}
+
+// PlayoffSideEdits is the admin replacement request for both sides.
+type PlayoffSideEdits struct {
+	SideA PlayoffSideEdit
+	SideB PlayoffSideEdit
+}
+
+// PlanPlayoffSideOverride applies the ADR-0010 admin escape hatch without
+// touching storage. The replacement must be in the frozen qualifying field and
+// must not already be active elsewhere in the bracket. Replacements are
+// deliberately unranked: the slot seed is not inherited and the qualifying
+// rank is not reused as a seed. An unchanged team keeps its current side,
+// including seed and advancement provenance.
+func PlanPlayoffSideOverride(snapshot BracketSnapshot, bracket []Game, stored, updated Game, edits PlayoffSideEdits) (Game, error) {
+	allowed := make(map[uuid.UUID]struct{}, len(snapshot.Qualifying))
+	for _, standing := range snapshot.Qualifying {
+		if standing.DNS {
+			continue
+		}
+		allowed[standing.TeamID] = struct{}{}
+	}
+
+	byID := make(map[uuid.UUID]Game, len(bracket))
+	for _, game := range bracket {
+		byID[game.ID] = game
+	}
+
+	for _, targetID := range []*uuid.UUID{stored.NextGameID, stored.LoserNextGameID} {
+		if targetID == nil {
+			continue
+		}
+		target, ok := byID[*targetID]
+		if !ok {
+			continue
+		}
+		switch target.Status {
+		case GameStatusInProgress, GameStatusCompleted,
+			GameStatusForfeit, GameStatusDoubleForfeit:
+			return Game{}, NewResultLockedError(
+				fmt.Sprintf("cannot change sides: downstream game %d has started or been recorded", target.GameNo), nil)
+		}
+	}
+
+	activeElsewhere := func(teamID uuid.UUID) (Game, bool) {
+		for _, game := range bracket {
+			if game.ID == stored.ID || game.Phase != GamePhasePlayoff {
+				continue
+			}
+			if game.Status != GameStatusScheduled && game.Status != GameStatusInProgress {
+				continue
+			}
+			if sideTeamID(game.SideA) == teamID || sideTeamID(game.SideB) == teamID {
+				return game, true
+			}
+		}
+		return Game{}, false
+	}
+
+	apply := func(current Side, edit PlayoffSideEdit) (Side, error) {
+		if edit.TeamID == nil {
+			return Side{}, nil
+		}
+		if current.TeamID != nil && *current.TeamID == *edit.TeamID {
+			return current, nil
+		}
+		if _, ok := allowed[*edit.TeamID]; !ok {
+			return Side{}, NewInvalidScheduleError("replacement team is not in the frozen qualifying field", nil)
+		}
+		if other, ok := activeElsewhere(*edit.TeamID); ok {
+			return Side{}, NewInvalidScheduleError(
+				fmt.Sprintf("replacement team is still active in playoff game %d", other.GameNo), nil)
+		}
+		return Side{TeamID: edit.TeamID}, nil
+	}
+
+	var err error
+	updated.SideA, err = apply(stored.SideA, edits.SideA)
+	if err != nil {
+		return Game{}, err
+	}
+	updated.SideB, err = apply(stored.SideB, edits.SideB)
+	if err != nil {
+		return Game{}, err
+	}
+
+	if err := ValidatePlayoffSideOverride(stored, updated); err != nil {
+		return Game{}, err
+	}
+	return updated, nil
+}
+
+func sideTeamID(side Side) uuid.UUID {
+	if side.TeamID == nil {
+		return uuid.Nil
+	}
+	return *side.TeamID
+}
+
 // targetSide builds the side state for a slot change: a fill records the
 // feeder as provenance and carries the original seed, a clear empties the side.
 func targetSide(feederID uuid.UUID, teamID *uuid.UUID, seed *int) Side {
@@ -500,30 +670,23 @@ func targetSide(feederID uuid.UUID, teamID *uuid.UUID, seed *int) Side {
 }
 
 // TrimPlayoffSeeds converts the ranked qualifying order into the seeded field.
-// A nil fieldSize uses every ranked team, refusing a field larger than
-// MaxPlayoffTeams; an explicit size must be within the supported range and
-// available in ranked.
-func TrimPlayoffSeeds(ranked []RankedTeam, fieldSize *int) ([]uuid.UUID, error) {
+// fieldSize is the event's configured playoff field size; it must be within
+// the supported range and available in ranked.
+func TrimPlayoffSeeds(ranked []RankedTeam, fieldSize int) ([]uuid.UUID, error) {
 	seeds := make([]uuid.UUID, len(ranked))
 	for i, team := range ranked {
 		seeds[i] = team.TeamID
 	}
 
-	if fieldSize != nil {
-		n := *fieldSize
-		if n < MinPlayoffTeams || n > MaxPlayoffTeams {
-			return nil, NewInvalidScheduleError(
-				fmt.Sprintf("playoff field size must be between %d and %d", MinPlayoffTeams, MaxPlayoffTeams), nil)
-		}
-		if n > len(seeds) {
-			return nil, NewPlayoffFieldUnavailableError(
-				fmt.Sprintf("Requested %d teams but only %d are qualified", n, len(seeds)), nil)
-		}
-		seeds = seeds[:n]
-	} else if len(seeds) > MaxPlayoffTeams {
-		return nil, NewPlayoffFieldUnavailableError(
-			fmt.Sprintf("More than %d teams qualified; set a playoff field size or specify numTeams between %d and %d", MaxPlayoffTeams, MinPlayoffTeams, MaxPlayoffTeams), nil)
+	if fieldSize < MinPlayoffTeams || fieldSize > MaxPlayoffTeams {
+		return nil, NewInvalidScheduleError(
+			fmt.Sprintf("playoff field size must be between %d and %d", MinPlayoffTeams, MaxPlayoffTeams), nil)
 	}
+	if fieldSize > len(seeds) {
+		return nil, NewPlayoffFieldUnavailableError(
+			fmt.Sprintf("Requested %d teams but only %d are qualified", fieldSize, len(seeds)), nil)
+	}
+	seeds = seeds[:fieldSize]
 	if len(seeds) < MinPlayoffTeams {
 		return nil, NewPlayoffFieldUnavailableError("Not enough qualified teams", nil)
 	}
@@ -548,6 +711,77 @@ func Champion(bracket []Game) (uuid.UUID, bool) {
 // symmetric in both directions with matching slots and outcomes, every game
 // outside the final and third-place game advances a winner, there is exactly
 // one final, and at most one third-place game fed by two losing semifinalists.
+// PlanBracketGeneration builds the complete bracket commit: trim the field,
+// generate the graph, apply the display format, validate the graph, mint
+// monotonic game numbers, and freeze the full ranked qualifying list plus the
+// seeded field. It is pure; the adapter performs the reads and the atomic
+// ReplaceBracket write.
+func PlanBracketGeneration(eventID uuid.UUID, eventVersion int, rankedStanding []TeamStanding, ranked []RankedTeam, fieldSize, lastGameNo int, format *MatchFormat) (BracketSnapshot, []Game, int, error) {
+	seeds, err := TrimPlayoffSeeds(ranked, fieldSize)
+	if err != nil {
+		return BracketSnapshot{}, nil, 0, err
+	}
+	bracket, err := GenerateSingleElimination(eventID, seeds)
+	if err != nil {
+		return BracketSnapshot{}, nil, 0, err
+	}
+	for i := range bracket {
+		bracket[i].MatchFormat = format
+	}
+	if err := ValidateBracket(bracket); err != nil {
+		return BracketSnapshot{}, nil, 0, err
+	}
+
+	next := lastGameNo + 1
+	if next+len(bracket)-1 > MaxGameNo {
+		return BracketSnapshot{}, nil, 0, NewInvalidScheduleError(
+			fmt.Sprintf("No game numbers remain (max %d)", MaxGameNo), nil)
+	}
+	for i := range bracket {
+		bracket[i].GameNo = next + i
+	}
+	lastGameNo = next + len(bracket) - 1
+
+	snapshot := BracketSnapshot{
+		EventID:    eventID,
+		Version:    eventVersion + 1,
+		Qualifying: rankedStanding,
+		Seeds:      make([]BracketSeed, 0, len(seeds)),
+	}
+	for i, teamID := range seeds {
+		snapshot.Seeds = append(snapshot.Seeds, BracketSeed{
+			TeamID:         teamID,
+			Seed:           i + 1,
+			QualifyingRank: ranked[i].QualifyingRank,
+		})
+	}
+	return snapshot, bracket, lastGameNo, nil
+}
+
+// ValidateBracketCommit checks the shape of an atomic bracket replacement:
+// the snapshot belongs to this event and this committed version, the bracket
+// is structurally valid, and every row belongs to the same event.
+func ValidateBracketCommit(eventID uuid.UUID, expectedVersion int, snapshot BracketSnapshot, bracket []Game) error {
+	if snapshot.EventID != eventID {
+		return NewInvalidScheduleError("bracket snapshot event does not match the bracket event", nil)
+	}
+	if snapshot.Version != expectedVersion+1 {
+		return NewInvalidScheduleError("bracket snapshot version must be the committed event version", nil)
+	}
+	if err := ValidateBracket(bracket); err != nil {
+		return err
+	}
+	for _, game := range bracket {
+		if game.EventID != eventID {
+			return NewInvalidScheduleError("bracket game belongs to a different event", nil)
+		}
+		if err := game.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ValidateBracket(games []Game) error {
 	if len(games) == 0 {
 		return NewInvalidScheduleError("bracket must contain at least one game", nil)
@@ -810,6 +1044,24 @@ func orderedByRank(teams []uuid.UUID, rankOf map[uuid.UUID]int) []uuid.UUID {
 type RankedTeam struct {
 	TeamID         uuid.UUID
 	QualifyingRank int // 1-based; 0 = not ranked (treated as last)
+}
+
+// BracketSeed freezes one bracket participant's seed and qualifying rank.
+type BracketSeed struct {
+	TeamID         uuid.UUID
+	Seed           int
+	QualifyingRank int
+}
+
+// BracketSnapshot freezes every competitive input to a bracket commit: the
+// complete ranked qualifying order (including names and stats) and the seeded
+// field. Placement after generation reads these ranks, never live standings or
+// current team names.
+type BracketSnapshot struct {
+	EventID    uuid.UUID
+	Version    int
+	Qualifying []TeamStanding
+	Seeds      []BracketSeed
 }
 
 // TeamPlacement is one team's bracket-adjusted final placement.

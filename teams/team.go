@@ -110,12 +110,12 @@ type Repository interface {
 	// ListParticipationsForEvent returns every participation for an event
 	// (any status); callers filter to CONFIRMED.
 	ListParticipationsForEvent(ctx context.Context, eventID uuid.UUID) ([]Participation, error)
+	// ListParticipationsForEventConsistent reads every participation page with
+	// strong consistency for authoritative write snapshots.
+	ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]Participation, error)
 	// RemoveParticipation removes a participation and its team history. A
 	// missing participation is reported as PARTICIPATION_DOES_NOT_EXIST.
 	RemoveParticipation(ctx context.Context, eventID, teamID uuid.UUID, expectedEventVersion int) error
-	// ListParticipationsForEventConsistent is the strongly-consistent read
-	// used by playoff generation after the bracket marker epoch is granted.
-	ListParticipationsForEventConsistent(ctx context.Context, eventID uuid.UUID) ([]Participation, error)
 }
 
 // GetTeamsResponse is one page of the name-sorted team directory.
