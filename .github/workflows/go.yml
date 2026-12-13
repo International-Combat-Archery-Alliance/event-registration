@@ -29,6 +29,9 @@ jobs:
     - name: Generate
       run: go generate -v ./...
 
+    - name: Verify api/gen.go matches spec/api.yaml
+      run: git diff --exit-code -- api/gen.go
+
     - name: Setup DynamoDB Local
       uses: rrainn/dynamodb-action@v4.0.0
 
