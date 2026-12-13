@@ -8,9 +8,6 @@ const (
 	REASON_FAILED_TO_TRANSLATE_TO_DB_MODEL ErrorReason = "FAILED_TO_TRANSLATE_TO_DB_MODEL"
 	REASON_FAILED_TO_WRITE                 ErrorReason = "FAILED_TO_WRITE"
 	REASON_CIRCUIT_DOES_NOT_EXIST          ErrorReason = "CIRCUIT_DOES_NOT_EXIST"
-	REASON_MEMBER_EVENT_ALREADY_EXISTS     ErrorReason = "MEMBER_EVENT_ALREADY_EXISTS"
-	REASON_MEMBER_EVENT_DOES_NOT_EXIST     ErrorReason = "MEMBER_EVENT_DOES_NOT_EXIST"
-	REASON_EVENT_ALREADY_IN_CIRCUIT        ErrorReason = "EVENT_ALREADY_IN_CIRCUIT"
 	REASON_VERSION_CONFLICT                ErrorReason = "VERSION_CONFLICT"
 	REASON_FAILED_TO_FETCH                 ErrorReason = "FAILED_TO_FETCH"
 	REASON_INVALID_CIRCUIT                 ErrorReason = "INVALID_CIRCUIT"
@@ -53,18 +50,6 @@ func NewFailedToTranslateToDBModelError(message string, cause error) *Error {
 
 func NewCircuitDoesNotExistError(message string, cause error) *Error {
 	return newCircuitError(REASON_CIRCUIT_DOES_NOT_EXIST, message, cause)
-}
-
-func NewMemberEventAlreadyExistsError(message string, cause error) *Error {
-	return newCircuitError(REASON_MEMBER_EVENT_ALREADY_EXISTS, message, cause)
-}
-
-func NewMemberEventDoesNotExistError(message string, cause error) *Error {
-	return newCircuitError(REASON_MEMBER_EVENT_DOES_NOT_EXIST, message, cause)
-}
-
-func NewEventAlreadyInCircuitError(message string, cause error) *Error {
-	return newCircuitError(REASON_EVENT_ALREADY_IN_CIRCUIT, message, cause)
 }
 
 func NewVersionConflictError(message string, cause error) *Error {

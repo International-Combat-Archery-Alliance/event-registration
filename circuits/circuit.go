@@ -32,7 +32,7 @@ func (s CircuitStatus) Valid() bool {
 // value), and a placement beyond the table's largest key scores zero.
 type PointsPerPosition map[int]int
 
-// PointsSource records which points table produced a contribution row.
+// PointsSource records which points table produced a team event result.
 type PointsSource string
 
 const (
@@ -40,16 +40,8 @@ const (
 	PointsSourceOverride PointsSource = "OVERRIDE"
 )
 
-// MemberEvent is an event's membership in a circuit. A nil PointsOverride
-// means the circuit's DefaultPoints apply to this event.
-type MemberEvent struct {
-	EventID        uuid.UUID
-	OrderIndex     int
-	PointsOverride *PointsPerPosition
-}
-
 // Circuit groups events into a season-long series scored with one points
-// table. Members may be nil when callers only need the circuit body.
+// table.
 type Circuit struct {
 	ID            uuid.UUID
 	Version       int
@@ -59,7 +51,6 @@ type Circuit struct {
 	EndDate       time.Time
 	Status        CircuitStatus
 	DefaultPoints PointsPerPosition
-	Members       []MemberEvent
 }
 
 // TeamEventResult is the frozen points a team earned from one event in a
@@ -73,13 +64,6 @@ type TeamEventResult struct {
 	Placement    *int
 	Points       int
 	PointsSource PointsSource
-}
-
-// EventMembership is one circuit's scoring config for a single member event.
-type EventMembership struct {
-	CircuitID      uuid.UUID
-	DefaultPoints  PointsPerPosition
-	PointsOverride *PointsPerPosition
 }
 
 // ValidatePointsPerPosition accepts a placement-to-points table whose keys are
@@ -110,14 +94,6 @@ func (c Circuit) Validate() error {
 	}
 	if err := ValidatePointsPerPosition(c.DefaultPoints); err != nil {
 		return err
-	}
-
-	seen := make(map[uuid.UUID]any, len(c.Members))
-	for _, member := range c.Members {
-		if _, ok := seen[member.EventID]; ok {
-			return NewInvalidCircuitError("circuit events must be unique", nil)
-		}
-		seen[member.EventID] = nil
 	}
 	return nil
 }

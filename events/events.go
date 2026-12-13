@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 )
@@ -61,6 +62,12 @@ type Event struct {
 	// PlayoffFieldSize is the only field-size input for the playoff bracket.
 	// It must be set before projection or generation.
 	PlayoffFieldSize *int
+	// CircuitID links the event to a circuit; nil means the event is not part
+	// of a circuit.
+	CircuitID *uuid.UUID
+	// CircuitPointsOverride replaces the circuit's default points table for
+	// this event when non-nil.
+	CircuitPointsOverride *circuits.PointsPerPosition
 }
 
 type EventMediaType string
@@ -167,6 +174,9 @@ type Repository interface {
 	// GetBracketSnapshot returns the snapshot frozen by the last bracket
 	// commit. A false result means no bracket has been committed.
 	GetBracketSnapshot(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
+	// ListEventsForCircuit returns the events that belong to a circuit, ordered
+	// by start time (via the circuit-events GSI).
+	ListEventsForCircuit(ctx context.Context, circuitID uuid.UUID) ([]Event, error)
 }
 
 func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event) (Event, error) {
