@@ -112,7 +112,7 @@ func TestUpdateCircuit(t *testing.T) {
 		}
 		name := "  Updated Circuit  "
 		status := CircuitStatusActive
-		points := DefaultPoints{1: 50, 2: 25}
+		points := PointsPerPosition{1: 50, 2: 25}
 
 		got, err := UpdateCircuit(context.Background(), repo, existingID, CircuitUpdate{
 			Version:       3,
@@ -209,7 +209,7 @@ func TestMembershipService(t *testing.T) {
 			},
 		}
 		orderIndex := 2
-		override := DefaultPoints{1: 10}
+		override := PointsPerPosition{1: 10}
 
 		_, err := UpdateMemberEvent(context.Background(), repo, circuitID, existingMemberID, &orderIndex, &override)
 		require.NoError(t, err)

@@ -27,10 +27,10 @@ func (s CircuitStatus) Valid() bool {
 	}
 }
 
-// DefaultPoints is a placement-to-points table. Placement keys start at 1;
-// values need not be unique (tied placements may share a points value), and a
-// placement beyond the table's largest key scores zero.
-type DefaultPoints map[int]int
+// PointsPerPosition maps a placement to the points it earns. Placement keys
+// start at 1; values need not be unique (tied placements may share a points
+// value), and a placement beyond the table's largest key scores zero.
+type PointsPerPosition map[int]int
 
 // PointsSource records which points table produced a contribution row.
 type PointsSource string
@@ -45,7 +45,7 @@ const (
 type MemberEvent struct {
 	EventID        uuid.UUID
 	OrderIndex     int
-	PointsOverride *DefaultPoints
+	PointsOverride *PointsPerPosition
 }
 
 // Circuit groups events into a season-long series scored with one points
@@ -58,7 +58,7 @@ type Circuit struct {
 	StartDate     time.Time
 	EndDate       time.Time
 	Status        CircuitStatus
-	DefaultPoints DefaultPoints
+	DefaultPoints PointsPerPosition
 	Members       []MemberEvent
 }
 
@@ -69,14 +69,15 @@ type Contribution struct {
 	EventID        uuid.UUID
 	TeamID         uuid.UUID
 	FrozenTeamName string
-	Placement      *int
-	Points         int
-	PointsSource   PointsSource
+	// Placement is nil when the team was DNS or otherwise unplaced.
+	Placement    *int
+	Points       int
+	PointsSource PointsSource
 }
 
-// ValidateDefaultPoints accepts a placement-to-points table whose keys are
+// ValidatePointsPerPosition accepts a placement-to-points table whose keys are
 // positive placements.
-func ValidateDefaultPoints(m DefaultPoints) error {
+func ValidatePointsPerPosition(m PointsPerPosition) error {
 	for placement := range m {
 		if placement < 1 {
 			return NewInvalidCircuitError("placement keys must be at least 1", nil)
@@ -100,7 +101,7 @@ func (c Circuit) Validate() error {
 	if len(c.DefaultPoints) == 0 {
 		return NewInvalidCircuitError("circuit default points are required", nil)
 	}
-	if err := ValidateDefaultPoints(c.DefaultPoints); err != nil {
+	if err := ValidatePointsPerPosition(c.DefaultPoints); err != nil {
 		return err
 	}
 

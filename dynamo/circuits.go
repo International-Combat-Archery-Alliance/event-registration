@@ -23,17 +23,19 @@ var _ circuits.Repository = &DB{}
 // attributes for the circuit list, reverse membership, and team look-back
 // access patterns.
 type circuitDynamo struct {
-	PK            string
-	SK            string
-	GSI1PK        string
-	GSI1SK        string
-	ID            string
-	Version       int
-	Name          string
-	Description   string
-	StartDate     time.Time
-	EndDate       time.Time
-	Status        string
+	PK          string
+	SK          string
+	GSI1PK      string
+	GSI1SK      string
+	ID          string
+	Version     int
+	Name        string
+	Description string
+	StartDate   time.Time
+	EndDate     time.Time
+	Status      string
+	// DynamoDB map attribute keys are strings, so placement keys are stored
+	// as decimal strings (see defaultPointsToDynamo/defaultPointsFromDynamo).
 	DefaultPoints map[string]int
 }
 
@@ -158,7 +160,7 @@ func membershipFromDynamo(item membershipDynamo) (circuits.MemberEvent, error) {
 	if err != nil {
 		return circuits.MemberEvent{}, err
 	}
-	var pointsOverride *circuits.DefaultPoints
+	var pointsOverride *circuits.PointsPerPosition
 	if item.PointsOverride != nil {
 		pointsOverride = &override
 	}
@@ -209,7 +211,7 @@ func contributionFromDynamo(item contributionDynamo) (circuits.Contribution, err
 	}, nil
 }
 
-func defaultPointsToDynamo(points circuits.DefaultPoints) map[string]int {
+func defaultPointsToDynamo(points circuits.PointsPerPosition) map[string]int {
 	if points == nil {
 		return nil
 	}
@@ -220,11 +222,11 @@ func defaultPointsToDynamo(points circuits.DefaultPoints) map[string]int {
 	return out
 }
 
-func defaultPointsFromDynamo(points map[string]int) (circuits.DefaultPoints, error) {
+func defaultPointsFromDynamo(points map[string]int) (circuits.PointsPerPosition, error) {
 	if points == nil {
 		return nil, nil
 	}
-	out := make(circuits.DefaultPoints, len(points))
+	out := make(circuits.PointsPerPosition, len(points))
 	for key, value := range points {
 		placement, err := strconv.Atoi(key)
 		if err != nil {
@@ -266,14 +268,32 @@ func (d *DB) CreateCircuit(ctx context.Context, circuit circuits.Circuit) error 
 	return nil
 }
 
+// GetCircuit returns a circuit with its member events. The master and its
+// memberships share one partition, so a single strongly-consistent query reads
+// them together (contributions also live in the partition but carry a TeamID
+// attribute, which the filter drops). Strong consistency keeps the membership
+// set in step with the strongly-consistent contribution read the standings
+// endpoint pairs with it; a circuit partition is small enough that one
+// unpaginated query always suffices.
 func (d *DB) GetCircuit(ctx context.Context, id uuid.UUID) (circuits.Circuit, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	resp, err := d.dynamoClient.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName:      aws.String(d.tableName),
-		ConsistentRead: aws.Bool(true),
-		Key:            circuitKey(id),
+	expr, err := expression.NewBuilder().
+		WithKeyCondition(expression.Key("PK").Equal(expression.Value(circuitPK(id)))).
+		WithFilter(expression.Name("TeamID").AttributeNotExists()).
+		Build()
+	if err != nil {
+		return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to build circuit query", err)
+	}
+
+	out, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
+		TableName:                 aws.String(d.tableName),
+		ConsistentRead:            aws.Bool(true),
+		KeyConditionExpression:    expr.KeyCondition(),
+		FilterExpression:          expr.Filter(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
 	})
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -281,78 +301,45 @@ func (d *DB) GetCircuit(ctx context.Context, id uuid.UUID) (circuits.Circuit, er
 		}
 		return circuits.Circuit{}, circuits.NewFailedToFetchError(fmt.Sprintf("Failed to fetch circuit with ID %q", id), err)
 	}
-	if len(resp.Item) == 0 {
-		return circuits.Circuit{}, circuits.NewCircuitDoesNotExistError(fmt.Sprintf("Circuit with ID %q not found", id), nil)
+
+	var circuit circuits.Circuit
+	var foundMaster bool
+	var members []circuits.MemberEvent
+	for _, item := range out.Items {
+		var key struct {
+			SK string `dynamodbav:"SK"`
+		}
+		if err := attributevalue.UnmarshalMap(item, &key); err != nil {
+			return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to parse circuit row key from DB", err)
+		}
+		if key.SK == circuitSK(id) {
+			var master circuitDynamo
+			if err := attributevalue.UnmarshalMap(item, &master); err != nil {
+				return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to parse circuit from DB", err)
+			}
+			circuit, err = circuitFromCircuitDynamo(master)
+			if err != nil {
+				return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to parse circuit from DB", err)
+			}
+			foundMaster = true
+			continue
+		}
+		var member membershipDynamo
+		if err := attributevalue.UnmarshalMap(item, &member); err != nil {
+			return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to parse circuit member from DB", err)
+		}
+		m, err := membershipFromDynamo(member)
+		if err != nil {
+			return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to parse circuit member from DB", err)
+		}
+		members = append(members, m)
 	}
 
-	var item circuitDynamo
-	if err := attributevalue.UnmarshalMap(resp.Item, &item); err != nil {
-		return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to parse circuit from DB", err)
-	}
-	circuit, err := circuitFromCircuitDynamo(item)
-	if err != nil {
-		return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to parse circuit from DB", err)
+	if !foundMaster {
+		return circuits.Circuit{}, circuits.NewCircuitDoesNotExistError(fmt.Sprintf("Circuit with ID %q not found", id), nil)
 	}
 	if !circuit.Status.Valid() {
 		return circuits.Circuit{}, circuits.NewFailedToFetchError("Stored circuit has invalid status", nil)
-	}
-
-	members, err := d.listCircuitMembers(ctx, id)
-	if err != nil {
-		return circuits.Circuit{}, err
-	}
-	circuit.Members = members
-	return circuit, nil
-}
-
-func (d *DB) listCircuitMembers(ctx context.Context, circuitID uuid.UUID) ([]circuits.MemberEvent, error) {
-	keyCond := expression.Key("PK").Equal(expression.Value(circuitPK(circuitID))).
-		And(expression.Key("SK").BeginsWith(eventEntityName + "#"))
-	// Contributions share the EVENT# SK prefix; a TeamID attribute is what
-	// distinguishes a contribution row from a membership row.
-	expr, err := expression.NewBuilder().
-		WithKeyCondition(keyCond).
-		WithFilter(expression.Name("TeamID").AttributeNotExists()).
-		Build()
-	if err != nil {
-		return nil, circuits.NewFailedToFetchError("Failed to build circuit membership query", err)
-	}
-
-	var members []circuits.MemberEvent
-	var startKey map[string]types.AttributeValue
-	for {
-		out, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
-			TableName:                 aws.String(d.tableName),
-			ConsistentRead:            aws.Bool(true),
-			KeyConditionExpression:    expr.KeyCondition(),
-			FilterExpression:          expr.Filter(),
-			ExpressionAttributeNames:  expr.Names(),
-			ExpressionAttributeValues: expr.Values(),
-			ExclusiveStartKey:         startKey,
-		})
-		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return nil, circuits.NewTimeoutError("GetCircuit timed out")
-			}
-			return nil, circuits.NewFailedToFetchError("Failed to fetch circuit members", err)
-		}
-
-		var page []membershipDynamo
-		if err := attributevalue.UnmarshalListOfMaps(out.Items, &page); err != nil {
-			return nil, circuits.NewFailedToFetchError("Failed to parse circuit members from DB", err)
-		}
-		for _, item := range page {
-			member, err := membershipFromDynamo(item)
-			if err != nil {
-				return nil, circuits.NewFailedToFetchError("Failed to parse circuit member from DB", err)
-			}
-			members = append(members, member)
-		}
-
-		if len(out.LastEvaluatedKey) == 0 {
-			break
-		}
-		startKey = out.LastEvaluatedKey
 	}
 
 	sort.Slice(members, func(i, j int) bool {
@@ -361,9 +348,12 @@ func (d *DB) listCircuitMembers(ctx context.Context, circuitID uuid.UUID) ([]cir
 		}
 		return members[i].EventID.String() < members[j].EventID.String()
 	})
-	return members, nil
+	circuit.Members = members
+	return circuit, nil
 }
 
+// ListCircuits returns every circuit ordered by start date. Circuits are few,
+// so a single unpaginated GSI query is sufficient.
 func (d *DB) ListCircuits(ctx context.Context) ([]circuits.Circuit, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -374,41 +364,32 @@ func (d *DB) ListCircuits(ctx context.Context) ([]circuits.Circuit, error) {
 		return nil, circuits.NewFailedToFetchError("Failed to build circuit list query", err)
 	}
 
-	var result []circuits.Circuit
-	var startKey map[string]types.AttributeValue
-	for {
-		out, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
-			IndexName:                 aws.String(gsi1),
-			TableName:                 aws.String(d.tableName),
-			KeyConditionExpression:    expr.KeyCondition(),
-			ExpressionAttributeNames:  expr.Names(),
-			ExpressionAttributeValues: expr.Values(),
-			ScanIndexForward:          aws.Bool(true),
-			ExclusiveStartKey:         startKey,
-		})
+	out, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
+		IndexName:                 aws.String(gsi1),
+		TableName:                 aws.String(d.tableName),
+		KeyConditionExpression:    expr.KeyCondition(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+		ScanIndexForward:          aws.Bool(true),
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, circuits.NewTimeoutError("ListCircuits timed out")
+		}
+		return nil, circuits.NewFailedToFetchError("Failed to fetch circuits from dynamo", err)
+	}
+
+	var page []circuitDynamo
+	if err := attributevalue.UnmarshalListOfMaps(out.Items, &page); err != nil {
+		return nil, circuits.NewFailedToFetchError("Failed to parse circuits from DB", err)
+	}
+	result := make([]circuits.Circuit, 0, len(page))
+	for _, item := range page {
+		circuit, err := circuitFromCircuitDynamo(item)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return nil, circuits.NewTimeoutError("ListCircuits timed out")
-			}
-			return nil, circuits.NewFailedToFetchError("Failed to fetch circuits from dynamo", err)
+			return nil, circuits.NewFailedToFetchError("Failed to parse circuit from DB", err)
 		}
-
-		var page []circuitDynamo
-		if err := attributevalue.UnmarshalListOfMaps(out.Items, &page); err != nil {
-			return nil, circuits.NewFailedToFetchError("Failed to parse circuits from DB", err)
-		}
-		for _, item := range page {
-			circuit, err := circuitFromCircuitDynamo(item)
-			if err != nil {
-				return nil, circuits.NewFailedToFetchError("Failed to parse circuit from DB", err)
-			}
-			result = append(result, circuit)
-		}
-
-		if len(out.LastEvaluatedKey) == 0 {
-			break
-		}
-		startKey = out.LastEvaluatedKey
+		result = append(result, circuit)
 	}
 	return result, nil
 }

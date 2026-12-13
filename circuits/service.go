@@ -17,7 +17,7 @@ type CircuitUpdate struct {
 	StartDate     *time.Time
 	EndDate       *time.Time
 	Status        *CircuitStatus
-	DefaultPoints *DefaultPoints
+	DefaultPoints *PointsPerPosition
 }
 
 // CreateCircuit assigns the server-owned identity and defaults, validates the
@@ -78,7 +78,7 @@ func UpdateCircuit(ctx context.Context, repo Repository, id uuid.UUID, update Ci
 
 // AddMemberEvent appends an event to the circuit. The append orderIndex is
 // one past the current maximum.
-func AddMemberEvent(ctx context.Context, repo Repository, circuitID, eventID uuid.UUID, pointsOverride *DefaultPoints) (Circuit, error) {
+func AddMemberEvent(ctx context.Context, repo Repository, circuitID, eventID uuid.UUID, pointsOverride *PointsPerPosition) (Circuit, error) {
 	circuit, err := repo.GetCircuit(ctx, circuitID)
 	if err != nil {
 		return Circuit{}, err
@@ -109,7 +109,7 @@ func AddMemberEvent(ctx context.Context, repo Repository, circuitID, eventID uui
 
 // UpdateMemberEvent applies a partial membership update. Nil values keep the
 // stored membership.
-func UpdateMemberEvent(ctx context.Context, repo Repository, circuitID, eventID uuid.UUID, orderIndex *int, pointsOverride *DefaultPoints) (Circuit, error) {
+func UpdateMemberEvent(ctx context.Context, repo Repository, circuitID, eventID uuid.UUID, orderIndex *int, pointsOverride *PointsPerPosition) (Circuit, error) {
 	circuit, err := repo.GetCircuit(ctx, circuitID)
 	if err != nil {
 		return Circuit{}, err
@@ -156,12 +156,12 @@ func RemoveMemberEvent(ctx context.Context, repo Repository, circuitID, eventID 
 	return Circuit{}, NewMemberEventDoesNotExistError("event is not a member of this circuit", nil)
 }
 
-func validatePointsOverride(override *DefaultPoints) error {
+func validatePointsOverride(override *PointsPerPosition) error {
 	if override == nil {
 		return nil
 	}
 	if len(*override) == 0 {
 		return NewInvalidCircuitError("points override must contain at least one placement", nil)
 	}
-	return ValidateDefaultPoints(*override)
+	return ValidatePointsPerPosition(*override)
 }

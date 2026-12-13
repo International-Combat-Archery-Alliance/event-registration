@@ -19,7 +19,7 @@ func validCircuit() Circuit {
 		StartDate:     time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
 		EndDate:       time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
 		Status:        CircuitStatusPlanned,
-		DefaultPoints: DefaultPoints{1: 100, 2: 80, 3: 60},
+		DefaultPoints: PointsPerPosition{1: 100, 2: 80, 3: 60},
 	}
 }
 
@@ -65,7 +65,7 @@ func TestCircuitValidate(t *testing.T) {
 		circuit.DefaultPoints = nil
 		require.Error(t, circuit.Validate())
 
-		circuit.DefaultPoints = DefaultPoints{}
+		circuit.DefaultPoints = PointsPerPosition{}
 		require.Error(t, circuit.Validate())
 	})
 
@@ -80,12 +80,12 @@ func TestCircuitValidate(t *testing.T) {
 	})
 }
 
-func TestValidateDefaultPoints(t *testing.T) {
-	require.NoError(t, ValidateDefaultPoints(DefaultPoints{1: 100, 5: 10}))
-	require.NoError(t, ValidateDefaultPoints(DefaultPoints{}))
+func TestValidatePointsPerPosition(t *testing.T) {
+	require.NoError(t, ValidatePointsPerPosition(PointsPerPosition{1: 100, 5: 10}))
+	require.NoError(t, ValidatePointsPerPosition(PointsPerPosition{}))
 
 	for _, placement := range []int{0, -1} {
-		err := ValidateDefaultPoints(DefaultPoints{placement: 10})
+		err := ValidatePointsPerPosition(PointsPerPosition{placement: 10})
 		require.Error(t, err)
 		var circuitErr *Error
 		require.ErrorAs(t, err, &circuitErr)

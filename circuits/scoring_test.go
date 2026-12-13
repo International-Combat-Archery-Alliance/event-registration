@@ -7,8 +7,8 @@ import (
 )
 
 func TestResolvePoints(t *testing.T) {
-	defaults := DefaultPoints{1: 100, 2: 80, 3: 60}
-	override := DefaultPoints{1: 10, 2: 5}
+	defaults := PointsPerPosition{1: 100, 2: 80, 3: 60}
+	override := PointsPerPosition{1: 10, 2: 5}
 
 	first := 1
 	third := 3
@@ -17,8 +17,8 @@ func TestResolvePoints(t *testing.T) {
 	tests := []struct {
 		name       string
 		placement  *int
-		defaults   DefaultPoints
-		override   *DefaultPoints
+		defaults   PointsPerPosition
+		override   *PointsPerPosition
 		wantPoints int
 		wantSource PointsSource
 	}{

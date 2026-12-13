@@ -24,7 +24,7 @@ func testAPICircuit() circuits.Circuit {
 		StartDate:     time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
 		EndDate:       time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
 		Status:        circuits.CircuitStatusActive,
-		DefaultPoints: circuits.DefaultPoints{1: 100, 2: 80},
+		DefaultPoints: circuits.PointsPerPosition{1: 100, 2: 80},
 		Members: []circuits.MemberEvent{
 			{EventID: uuid.MustParse("33333333-3333-3333-3333-333333333333"), OrderIndex: 0},
 		},
@@ -119,7 +119,7 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, "Spring Circuit", created.Name)
 		assert.Equal(t, circuits.CircuitStatusPlanned, created.Status)
-		assert.Equal(t, circuits.DefaultPoints{1: 100, 2: 80}, created.DefaultPoints)
+		assert.Equal(t, circuits.PointsPerPosition{1: 100, 2: 80}, created.DefaultPoints)
 	})
 
 	t.Run("create without a token is rejected", func(t *testing.T) {

@@ -25,7 +25,7 @@ func testCircuit(name string, startDate time.Time) circuits.Circuit {
 		StartDate:     startDate.UTC(),
 		EndDate:       startDate.Add(30 * 24 * time.Hour).UTC(),
 		Status:        circuits.CircuitStatusPlanned,
-		DefaultPoints: circuits.DefaultPoints{1: 100, 2: 80, 3: 60},
+		DefaultPoints: circuits.PointsPerPosition{1: 100, 2: 80, 3: 60},
 	}
 }
 
@@ -106,13 +106,13 @@ func TestUpdateCircuit(t *testing.T) {
 	updated := current
 	updated.Name = "Updated Circuit"
 	updated.Status = circuits.CircuitStatusActive
-	updated.DefaultPoints = circuits.DefaultPoints{1: 50, 2: 25}
+	updated.DefaultPoints = circuits.PointsPerPosition{1: 50, 2: 25}
 	updated.Version = current.Version + 1
 	saved, err := db.UpdateCircuit(ctx, updated, current.Version)
 	require.NoError(t, err)
 	assert.Equal(t, "Updated Circuit", saved.Name)
 	assert.Equal(t, circuits.CircuitStatusActive, saved.Status)
-	assert.Equal(t, circuits.DefaultPoints{1: 50, 2: 25}, saved.DefaultPoints)
+	assert.Equal(t, circuits.PointsPerPosition{1: 50, 2: 25}, saved.DefaultPoints)
 
 	got, err := db.GetCircuit(ctx, circuit.ID)
 	require.NoError(t, err)
@@ -151,7 +151,7 @@ func TestCircuitMembership(t *testing.T) {
 	assert.Equal(t, 3, withSecond.Version)
 	require.Len(t, withSecond.Members, 2)
 
-	override := circuits.DefaultPoints{1: 10}
+	override := circuits.PointsPerPosition{1: 10}
 	withUpdated, err := db.UpdateMemberEvent(ctx, circuit.ID, withSecond.Version, circuits.MemberEvent{
 		EventID:        secondEventID,
 		OrderIndex:     5,

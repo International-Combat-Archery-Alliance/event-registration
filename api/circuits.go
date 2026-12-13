@@ -240,7 +240,7 @@ func (a *API) PostEventsV1CircuitsByIdCircuitIdEvents(ctx context.Context, reque
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	var pointsOverride *circuits.DefaultPoints
+	var pointsOverride *circuits.PointsPerPosition
 	if request.Body.PointsOverride != nil {
 		override, err := apiCircuitPointsToDomain(*request.Body.PointsOverride)
 		if err != nil {
@@ -295,7 +295,7 @@ func (a *API) PatchEventsV1CircuitsByIdCircuitIdEventsEventId(ctx context.Contex
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	var pointsOverride *circuits.DefaultPoints
+	var pointsOverride *circuits.PointsPerPosition
 	if request.Body.PointsOverride != nil {
 		override, err := apiCircuitPointsToDomain(*request.Body.PointsOverride)
 		if err != nil {
@@ -440,7 +440,7 @@ func circuitToApiCircuit(circuit circuits.Circuit, includeMembers bool) (Circuit
 	return apiCircuit, nil
 }
 
-func circuitPointsToApi(points circuits.DefaultPoints) CircuitPoints {
+func circuitPointsToApi(points circuits.PointsPerPosition) CircuitPoints {
 	out := make(CircuitPoints, len(points))
 	for placement, value := range points {
 		out[strconv.Itoa(placement)] = value
@@ -448,8 +448,8 @@ func circuitPointsToApi(points circuits.DefaultPoints) CircuitPoints {
 	return out
 }
 
-func apiCircuitPointsToDomain(points CircuitPoints) (circuits.DefaultPoints, error) {
-	out := make(circuits.DefaultPoints, len(points))
+func apiCircuitPointsToDomain(points CircuitPoints) (circuits.PointsPerPosition, error) {
+	out := make(circuits.PointsPerPosition, len(points))
 	for key, value := range points {
 		placement, err := strconv.Atoi(key)
 		if err != nil {
