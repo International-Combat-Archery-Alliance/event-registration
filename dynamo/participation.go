@@ -17,7 +17,8 @@ import (
 )
 
 // participationDynamo and teamHistoryDynamo carry no GSI attributes: only
-// EVENT and TEAM masters do (RFC-0001/0002 GSI rule).
+// EVENT masters, TEAM masters, and CIRCUIT items (master/membership/
+// contribution) carry GSI attributes (RFC-0001/0002 GSI rule).
 type participationDynamo struct {
 	PK                string
 	SK                string

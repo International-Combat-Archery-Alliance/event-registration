@@ -1,0 +1,273 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func testAPICircuit() circuits.Circuit {
+	return circuits.Circuit{
+		ID:            uuid.MustParse("22222222-2222-2222-2222-222222222222"),
+		Version:       4,
+		Name:          "New England Circuit",
+		Description:   "A regional series.",
+		StartDate:     time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
+		EndDate:       time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+		Status:        circuits.CircuitStatusActive,
+		DefaultPoints: circuits.DefaultPoints{1: 100, 2: 80},
+		Members: []circuits.MemberEvent{
+			{EventID: uuid.MustParse("33333333-3333-3333-3333-333333333333"), OrderIndex: 0},
+		},
+	}
+}
+
+func TestCircuitsMuxRoutes(t *testing.T) {
+	circuit := testAPICircuit()
+	var gotCircuitID uuid.UUID
+	mock := &mockDB{
+		GetCircuitFunc: func(_ context.Context, id uuid.UUID) (circuits.Circuit, error) {
+			gotCircuitID = id
+			return circuit, nil
+		},
+		ListCircuitsFunc: func(_ context.Context) ([]circuits.Circuit, error) {
+			return []circuits.Circuit{circuit}, nil
+		},
+	}
+	api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+
+	var handler http.Handler
+	require.NotPanics(t, func() {
+		handler = newFullMuxHandler(t, api)
+	}, "registering the full generated route table on net/http.ServeMux must not panic")
+
+	t.Run("circuit detail request reaches the handler", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits/by-id/"+circuit.ID.String(), nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, circuit.ID, gotCircuitID)
+
+		var body struct {
+			Circuit Circuit `json:"circuit"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.NotNil(t, body.Circuit.Id)
+		assert.Equal(t, circuit.ID, *body.Circuit.Id)
+		require.NotNil(t, body.Circuit.Events)
+		require.Len(t, *body.Circuit.Events, 1)
+		assert.Equal(t, circuit.Members[0].EventID, (*body.Circuit.Events)[0].EventId)
+	})
+
+	t.Run("circuit list request reaches the handler", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var body struct {
+			Circuits []Circuit `json:"circuits"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.Len(t, body.Circuits, 1)
+		assert.Equal(t, circuit.Name, body.Circuits[0].Name)
+		assert.Nil(t, body.Circuits[0].Events)
+	})
+}
+
+func TestCircuitsThroughShippedValidator(t *testing.T) {
+	newHandler := func(t *testing.T, mock *mockDB) http.Handler {
+		t.Helper()
+		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+		return newFullMuxHandler(t, api)
+	}
+
+	postCircuit := func(t *testing.T, handler http.Handler, body string, admin bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/events/v1/circuits", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if admin {
+			req.Header.Set("Authorization", "Bearer "+generateTestToken("admin@example.com", true))
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	const createBody = `{"name":"Spring Circuit","startDate":"2026-03-01T00:00:00Z","endDate":"2026-10-01T00:00:00Z","defaultPoints":{"1":100,"2":80}}`
+
+	t.Run("admin create succeeds", func(t *testing.T) {
+		var created circuits.Circuit
+		mock := &mockDB{
+			CreateCircuitFunc: func(_ context.Context, circuit circuits.Circuit) error {
+				created = circuit
+				return nil
+			},
+		}
+		rec := postCircuit(t, newHandler(t, mock), createBody, true)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, "Spring Circuit", created.Name)
+		assert.Equal(t, circuits.CircuitStatusPlanned, created.Status)
+		assert.Equal(t, circuits.DefaultPoints{1: 100, 2: 80}, created.DefaultPoints)
+	})
+
+	t.Run("create without a token is rejected", func(t *testing.T) {
+		called := false
+		mock := &mockDB{
+			CreateCircuitFunc: func(_ context.Context, _ circuits.Circuit) error {
+				called = true
+				return nil
+			},
+		}
+		rec := postCircuit(t, newHandler(t, mock), createBody, false)
+		assert.NotEqual(t, http.StatusOK, rec.Code)
+		assert.False(t, called)
+	})
+
+	t.Run("create with a non-admin token is rejected", func(t *testing.T) {
+		called := false
+		mock := &mockDB{
+			CreateCircuitFunc: func(_ context.Context, _ circuits.Circuit) error {
+				called = true
+				return nil
+			},
+		}
+		handler := newHandler(t, mock)
+
+		req := httptest.NewRequest(http.MethodPost, "/events/v1/circuits", strings.NewReader(createBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+generateTestToken("user@example.com", false))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		assert.NotEqual(t, http.StatusOK, rec.Code)
+		assert.False(t, called)
+	})
+
+	t.Run("public list does not require a token", func(t *testing.T) {
+		mock := &mockDB{
+			ListCircuitsFunc: func(_ context.Context) ([]circuits.Circuit, error) {
+				return []circuits.Circuit{testAPICircuit()}, nil
+			},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits", nil)
+		rec := httptest.NewRecorder()
+		newHandler(t, mock).ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	t.Run("public detail does not require a token", func(t *testing.T) {
+		circuit := testAPICircuit()
+		mock := &mockDB{
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+				return circuit, nil
+			},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits/by-id/"+circuit.ID.String(), nil)
+		rec := httptest.NewRecorder()
+		newHandler(t, mock).ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	t.Run("malformed circuit id is a 400", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits/by-id/not-a-uuid", nil)
+		rec := httptest.NewRecorder()
+		newHandler(t, &mockDB{}).ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+}
+
+func TestCircuitHandlerErrors(t *testing.T) {
+	newAPI := func(mock *mockDB) *API {
+		return NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
+	}
+
+	t.Run("create rejects empty default points", func(t *testing.T) {
+		reqBody := CircuitCreateRequest{
+			Name:          "Spring Circuit",
+			StartDate:     timeFixture(),
+			EndDate:       timeFixture().Add(time.Hour),
+			DefaultPoints: CircuitPoints{},
+		}
+		resp, err := newAPI(&mockDB{}).PostEventsV1Circuits(ctxWithLogger(context.Background(), noopLogger), PostEventsV1CircuitsRequestObject{Body: &reqBody})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PostEventsV1Circuits400JSONResponse:
+			assert.Equal(t, InvalidBody, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("get missing circuit is a 404", func(t *testing.T) {
+		mock := &mockDB{
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+				return circuits.Circuit{}, circuits.NewCircuitDoesNotExistError("missing", nil)
+			},
+		}
+		resp, err := newAPI(mock).GetEventsV1CircuitsByIdCircuitId(ctxWithLogger(context.Background(), noopLogger), GetEventsV1CircuitsByIdCircuitIdRequestObject{CircuitId: uuid.New()})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case GetEventsV1CircuitsByIdCircuitId404JSONResponse:
+			assert.Equal(t, NotFound, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("patch version conflict is a 409", func(t *testing.T) {
+		mock := &mockDB{
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+				return testAPICircuit(), nil
+			},
+			UpdateCircuitFunc: func(_ context.Context, circuit circuits.Circuit, _ int) (circuits.Circuit, error) {
+				return circuits.Circuit{}, circuits.NewVersionConflictError("stale", nil)
+			},
+		}
+		reqBody := CircuitUpdateRequest{Version: 1}
+		resp, err := newAPI(mock).PatchEventsV1CircuitsByIdCircuitId(ctxWithLogger(context.Background(), noopLogger), PatchEventsV1CircuitsByIdCircuitIdRequestObject{
+			CircuitId: testAPICircuit().ID,
+			Body:      &reqBody,
+		})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case PatchEventsV1CircuitsByIdCircuitId409JSONResponse:
+			assert.Equal(t, Conflict, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("removing a missing member is a 404", func(t *testing.T) {
+		mock := &mockDB{
+			RemoveMemberEventFunc: func(_ context.Context, _ uuid.UUID, _ int, _ uuid.UUID) (circuits.Circuit, error) {
+				return circuits.Circuit{}, circuits.NewMemberEventDoesNotExistError("missing", nil)
+			},
+		}
+		resp, err := newAPI(mock).DeleteEventsV1CircuitsByIdCircuitIdEventsEventId(ctxWithLogger(context.Background(), noopLogger), DeleteEventsV1CircuitsByIdCircuitIdEventsEventIdRequestObject{
+			CircuitId: uuid.New(),
+			EventId:   uuid.New(),
+		})
+		require.NoError(t, err)
+		switch r := resp.(type) {
+		case DeleteEventsV1CircuitsByIdCircuitIdEventsEventId404JSONResponse:
+			assert.Equal(t, NotFound, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+}

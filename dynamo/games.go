@@ -20,9 +20,10 @@ import (
 
 var _ games.Repository = &DB{}
 
-// gameDynamo carries no GSI1PK/GSI1SK: only EVENT and TEAM masters carry GSI
-// attributes (RFC-0001/0002 GSI rule). The struct shape makes poisoning the
-// GSI1 events-list query impossible.
+// gameDynamo carries no GSI1PK/GSI1SK: only EVENT masters, TEAM masters, and
+// CIRCUIT items (master/membership/contribution) carry GSI attributes
+// (RFC-0001/0002 GSI rule). The struct shape makes poisoning the GSI1
+// events-list query impossible.
 type gameDynamo struct {
 	PK                    string
 	SK                    string

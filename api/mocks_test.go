@@ -10,6 +10,7 @@ import (
 	"github.com/International-Combat-Archery-Alliance/auth/token"
 	"github.com/International-Combat-Archery-Alliance/captcha"
 	"github.com/International-Combat-Archery-Alliance/email"
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/registration"
@@ -176,6 +177,13 @@ type mockDB struct {
 	GetBracketSnapshotFunc                   func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 	FinalizeEventFunc                        func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error
 	GetFinalStandingsFunc                    func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
+	CreateCircuitFunc                        func(ctx context.Context, circuit circuits.Circuit) error
+	GetCircuitFunc                           func(ctx context.Context, id uuid.UUID) (circuits.Circuit, error)
+	ListCircuitsFunc                         func(ctx context.Context) ([]circuits.Circuit, error)
+	UpdateCircuitFunc                        func(ctx context.Context, circuit circuits.Circuit, expectedVersion int) (circuits.Circuit, error)
+	AddMemberEventFunc                       func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member circuits.MemberEvent) (circuits.Circuit, error)
+	UpdateMemberEventFunc                    func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member circuits.MemberEvent) (circuits.Circuit, error)
+	RemoveMemberEventFunc                    func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, eventID uuid.UUID) (circuits.Circuit, error)
 }
 
 func (m *mockDB) DeleteExpiredRegistration(ctx context.Context, registration registration.Registration, intent registration.RegistrationIntent, event events.Event) error {
@@ -403,4 +411,53 @@ func (m *mockDB) GetFinalStandings(ctx context.Context, eventID uuid.UUID) (game
 		return m.GetFinalStandingsFunc(ctx, eventID)
 	}
 	return games.FinalStandings{}, false, nil
+}
+
+func (m *mockDB) CreateCircuit(ctx context.Context, circuit circuits.Circuit) error {
+	if m.CreateCircuitFunc != nil {
+		return m.CreateCircuitFunc(ctx, circuit)
+	}
+	return nil
+}
+
+func (m *mockDB) GetCircuit(ctx context.Context, id uuid.UUID) (circuits.Circuit, error) {
+	if m.GetCircuitFunc != nil {
+		return m.GetCircuitFunc(ctx, id)
+	}
+	return circuits.Circuit{}, circuits.NewCircuitDoesNotExistError("circuit not found", nil)
+}
+
+func (m *mockDB) ListCircuits(ctx context.Context) ([]circuits.Circuit, error) {
+	if m.ListCircuitsFunc != nil {
+		return m.ListCircuitsFunc(ctx)
+	}
+	return nil, nil
+}
+
+func (m *mockDB) UpdateCircuit(ctx context.Context, circuit circuits.Circuit, expectedVersion int) (circuits.Circuit, error) {
+	if m.UpdateCircuitFunc != nil {
+		return m.UpdateCircuitFunc(ctx, circuit, expectedVersion)
+	}
+	return circuits.Circuit{}, nil
+}
+
+func (m *mockDB) AddMemberEvent(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member circuits.MemberEvent) (circuits.Circuit, error) {
+	if m.AddMemberEventFunc != nil {
+		return m.AddMemberEventFunc(ctx, circuitID, expectedVersion, member)
+	}
+	return circuits.Circuit{}, nil
+}
+
+func (m *mockDB) UpdateMemberEvent(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member circuits.MemberEvent) (circuits.Circuit, error) {
+	if m.UpdateMemberEventFunc != nil {
+		return m.UpdateMemberEventFunc(ctx, circuitID, expectedVersion, member)
+	}
+	return circuits.Circuit{}, nil
+}
+
+func (m *mockDB) RemoveMemberEvent(ctx context.Context, circuitID uuid.UUID, expectedVersion int, eventID uuid.UUID) (circuits.Circuit, error) {
+	if m.RemoveMemberEventFunc != nil {
+		return m.RemoveMemberEventFunc(ctx, circuitID, expectedVersion, eventID)
+	}
+	return circuits.Circuit{}, nil
 }
