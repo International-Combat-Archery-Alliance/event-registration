@@ -7,6 +7,7 @@ import (
 
 const (
 	gsi1 = "GSI1"
+	gsi2 = "GSI2"
 )
 
 type DB struct {

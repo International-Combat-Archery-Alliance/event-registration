@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
@@ -189,6 +190,52 @@ func TestGetEvent(t *testing.T) {
 		require.ErrorAs(t, err, &eventError)
 		assert.Equal(t, events.REASON_EVENT_DOES_NOT_EXIST, eventError.Reason)
 	})
+}
+
+func TestEventCircuitFieldsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+
+	circuitID := uuid.New()
+	override := circuits.PointsPerPosition{1: 50, 2: 25}
+	event := events.Event{
+		ID:                    uuid.New(),
+		Version:               1,
+		Name:                  "Circuit Event",
+		StartTime:             time.Now().UTC().Truncate(time.Second),
+		EndTime:               time.Now().Add(time.Hour).UTC().Truncate(time.Second),
+		RegistrationCloseTime: time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second),
+		CircuitID:             &circuitID,
+		CircuitPointsOverride: &override,
+	}
+	require.NoError(t, db.CreateEvent(ctx, event))
+
+	actual, err := db.GetEvent(ctx, event.ID)
+	require.NoError(t, err)
+	require.NotNil(t, actual.CircuitID)
+	assert.Equal(t, circuitID, *actual.CircuitID)
+	require.NotNil(t, actual.CircuitPointsOverride)
+	assert.Equal(t, override, *actual.CircuitPointsOverride)
+
+	circuitEvents, err := db.ListEventsForCircuit(ctx, circuitID)
+	require.NoError(t, err)
+	require.Len(t, circuitEvents, 1)
+	assert.Equal(t, event.ID, circuitEvents[0].ID)
+
+	updated := actual
+	updated.Version = actual.Version + 1
+	updated.CircuitID = nil
+	updated.CircuitPointsOverride = nil
+	require.NoError(t, db.UpdateEvent(ctx, updated))
+
+	actual, err = db.GetEvent(ctx, event.ID)
+	require.NoError(t, err)
+	assert.Nil(t, actual.CircuitID)
+	assert.Nil(t, actual.CircuitPointsOverride)
+
+	circuitEvents, err = db.ListEventsForCircuit(ctx, circuitID)
+	require.NoError(t, err)
+	assert.Empty(t, circuitEvents)
 }
 
 func TestGetEvents(t *testing.T) {
