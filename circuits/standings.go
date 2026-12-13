@@ -21,9 +21,9 @@ type StandingRow struct {
 // left the circuit). Teams are ranked by total points descending, then best
 // placement ascending (nil last), then name ascending, then id.
 func ComputeStandings(memberEventIDs []uuid.UUID, results []TeamEventResult) []StandingRow {
-	members := make(map[uuid.UUID]struct{}, len(memberEventIDs))
+	members := make(map[uuid.UUID]any, len(memberEventIDs))
 	for _, eventID := range memberEventIDs {
-		members[eventID] = struct{}{}
+		members[eventID] = nil
 	}
 
 	byTeam := make(map[uuid.UUID]*StandingRow, len(results))
