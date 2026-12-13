@@ -16,9 +16,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// participationDynamo and teamHistoryDynamo carry no GSI attributes: only
-// EVENT masters, TEAM masters, and CIRCUIT items (master/membership/
-// contribution) carry GSI attributes (RFC-0001/0002 GSI rule).
+// participationDynamo and teamHistoryDynamo carry no GSI attributes.
 type participationDynamo struct {
 	PK                string
 	SK                string

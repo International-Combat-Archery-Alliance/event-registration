@@ -17,10 +17,8 @@ import (
 
 var _ teams.Repository = &DB{}
 
-// teamDynamo carries GSI1PK/SK: TEAM masters are, with EVENT masters and
-// CIRCUIT items (master/membership/contribution), the only items allowed GSI
-// attributes (RFC-0001/0002 GSI rule). The TEAM_NAME# reservation rows below
-// carry none.
+// teamDynamo carries GSI1PK/SK for the name index. The TEAM_NAME# reservation
+// rows below carry none.
 type teamDynamo struct {
 	PK              string
 	SK              string

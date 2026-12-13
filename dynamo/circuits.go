@@ -20,8 +20,8 @@ import (
 var _ circuits.Repository = &DB{}
 
 // CIRCUIT items (master, membership, and contribution rows) carry GSI
-// attributes because EVENT masters, TEAM masters, and CIRCUIT items are the
-// item types allowed on GSI1.
+// attributes for the circuit list, reverse membership, and team look-back
+// access patterns.
 type circuitDynamo struct {
 	PK            string
 	SK            string
