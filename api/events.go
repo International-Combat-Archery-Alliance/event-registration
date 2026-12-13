@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
@@ -277,6 +278,12 @@ func eventToApiEvent(event events.Event) (Event, error) {
 		return Event{}, err
 	}
 
+	var circuitPointsOverride *CircuitPoints
+	if event.CircuitPointsOverride != nil {
+		override := circuitPointsToApi(*event.CircuitPointsOverride)
+		circuitPointsOverride = &override
+	}
+
 	return Event{
 		Id:                    &event.ID,
 		Version:               &event.Version,
@@ -296,13 +303,15 @@ func eventToApiEvent(event events.Event) (Event, error) {
 			NumRosteredPlayers: event.NumRosteredPlayers,
 			NumTotalPlayers:    event.NumTotalPlayers,
 		},
-		RulesDocLink:     event.RulesDocLink,
-		ImageName:        event.ImageName,
-		Media:            eventMediaToApiMedia(event.Media),
-		Status:           &apiStatus,
-		Tiebreakers:      tiebreakersToApi(event.Tiebreakers),
-		ChampionTeamId:   event.ChampionTeamID,
-		PlayoffFieldSize: event.PlayoffFieldSize,
+		RulesDocLink:          event.RulesDocLink,
+		ImageName:             event.ImageName,
+		Media:                 eventMediaToApiMedia(event.Media),
+		Status:                &apiStatus,
+		Tiebreakers:           tiebreakersToApi(event.Tiebreakers),
+		ChampionTeamId:        event.ChampionTeamID,
+		PlayoffFieldSize:      event.PlayoffFieldSize,
+		CircuitId:             event.CircuitID,
+		CircuitPointsOverride: circuitPointsOverride,
 	}, nil
 }
 
@@ -355,6 +364,15 @@ func (a *API) apiEventToEvent(event Event) (events.Event, error) {
 		}
 	}
 
+	var circuitPointsOverride *circuits.PointsPerPosition
+	if event.CircuitPointsOverride != nil {
+		override, err := apiCircuitPointsToDomain(*event.CircuitPointsOverride)
+		if err != nil {
+			return events.Event{}, err
+		}
+		circuitPointsOverride = &override
+	}
+
 	return events.Event{
 		ID:                    *event.Id,
 		Version:               *event.Version,
@@ -372,12 +390,14 @@ func (a *API) apiEventToEvent(event Event) (events.Event, error) {
 			Min: event.AllowedTeamSizeRange.Min,
 			Max: event.AllowedTeamSizeRange.Max,
 		},
-		RulesDocLink:     event.RulesDocLink,
-		ImageName:        event.ImageName,
-		Media:            media,
-		Phase:            phase,
-		Tiebreakers:      tiebreakers,
-		PlayoffFieldSize: event.PlayoffFieldSize,
+		RulesDocLink:          event.RulesDocLink,
+		ImageName:             event.ImageName,
+		Media:                 media,
+		Phase:                 phase,
+		Tiebreakers:           tiebreakers,
+		PlayoffFieldSize:      event.PlayoffFieldSize,
+		CircuitID:             event.CircuitId,
+		CircuitPointsOverride: circuitPointsOverride,
 	}, nil
 }
 

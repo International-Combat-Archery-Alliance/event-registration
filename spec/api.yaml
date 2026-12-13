@@ -475,7 +475,7 @@ paths:
     get:
       operationId: GetEventsV1CircuitsByIdCircuitId
       summary: Get a circuit
-      description: Get one circuit by id with its member events.
+      description: Get one circuit by id with its events.
       security: []
       parameters:
         - name: circuitId
@@ -553,171 +553,6 @@ paths:
                 $ref: '#/components/schemas/Error'
         '404':
           description: Circuit not found.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Concurrent modification; refetch and retry.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '500':
-          description: Unknown server error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-  /events/v1/circuits/by-id/{circuitId}/events:
-    post:
-      operationId: PostEventsV1CircuitsByIdCircuitIdEvents
-      summary: Add an event to a circuit
-      description: Admin endpoint that appends an event to a circuit.
-      security:
-        - icaaCookieAuth: [admin]
-        - icaaBearerAuth: [admin]
-      parameters:
-        - name: circuitId
-          in: path
-          description: ID of the circuit
-          required: true
-          schema:
-            type: string
-            format: uuid
-            example: 00000000-0000-0000-0000-000000000000
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CircuitAddMemberRequest'
-      responses:
-        '200':
-          description: The updated circuit.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Circuit'
-        '400':
-          description: Invalid member body.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Circuit not found.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: The event is already a member, or the circuit changed concurrently.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '500':
-          description: Unknown server error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-  /events/v1/circuits/by-id/{circuitId}/events/{eventId}:
-    patch:
-      operationId: PatchEventsV1CircuitsByIdCircuitIdEventsEventId
-      summary: Update a circuit member event
-      description: Admin endpoint for optimistic member order and points-override updates.
-      security:
-        - icaaCookieAuth: [admin]
-        - icaaBearerAuth: [admin]
-      parameters:
-        - name: circuitId
-          in: path
-          description: ID of the circuit
-          required: true
-          schema:
-            type: string
-            format: uuid
-            example: 00000000-0000-0000-0000-000000000000
-        - name: eventId
-          in: path
-          description: ID of the member event
-          required: true
-          schema:
-            type: string
-            format: uuid
-            example: 00000000-0000-0000-0000-000000000000
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CircuitUpdateMemberRequest'
-      responses:
-        '200':
-          description: The updated circuit.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Circuit'
-        '400':
-          description: Invalid member body.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Circuit or member event not found.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Concurrent modification; refetch and retry.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '500':
-          description: Unknown server error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    delete:
-      operationId: DeleteEventsV1CircuitsByIdCircuitIdEventsEventId
-      summary: Remove an event from a circuit
-      description: Admin endpoint that removes a member event.
-      security:
-        - icaaCookieAuth: [admin]
-        - icaaBearerAuth: [admin]
-      parameters:
-        - name: circuitId
-          in: path
-          description: ID of the circuit
-          required: true
-          schema:
-            type: string
-            format: uuid
-            example: 00000000-0000-0000-0000-000000000000
-        - name: eventId
-          in: path
-          description: ID of the member event
-          required: true
-          schema:
-            type: string
-            format: uuid
-            example: 00000000-0000-0000-0000-000000000000
-      responses:
-        '200':
-          description: The updated circuit.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Circuit'
-        '404':
-          description: Circuit or member event not found.
           content:
             application/json:
               schema:
@@ -1995,6 +1830,13 @@ components:
           $ref: '#/components/schemas/SignUpStats'
         status:
           $ref: '#/components/schemas/EventStatus'
+        circuitId:
+          type: string
+          format: uuid
+          description: The circuit this event belongs to. Omit or set to null to remove the event from its circuit.
+          example: 00000000-0000-0000-0000-000000000000
+        circuitPointsOverride:
+          $ref: '#/components/schemas/CircuitPoints'
         tiebreakers:
           type: array
           description: Ordered tiebreak keys for standings and Swiss pairing (D34). Omitted or empty means the default NET, WINS, PF, NAME.
@@ -2249,22 +2091,6 @@ components:
         '4': 55
         '5': 45
         '6': 45
-    CircuitMemberEvent:
-      type: object
-      required:
-        - eventId
-        - orderIndex
-      properties:
-        eventId:
-          type: string
-          format: uuid
-          example: 00000000-0000-0000-0000-000000000000
-        orderIndex:
-          type: integer
-          minimum: 0
-          example: 0
-        pointsOverride:
-          $ref: '#/components/schemas/CircuitPoints'
     Circuit:
       type: object
       required:
@@ -2309,9 +2135,9 @@ components:
         events:
           type: array
           readOnly: true
-          description: Member events, populated only by the circuit detail endpoint.
+          description: The circuit's events, ordered by start time. Populated only by the circuit detail endpoint.
           items:
-            $ref: '#/components/schemas/CircuitMemberEvent'
+            $ref: '#/components/schemas/Event'
     CircuitCreateRequest:
       type: object
       required:
@@ -2375,27 +2201,6 @@ components:
           type: integer
           description: Expected circuit version for optimistic concurrency.
           example: 1
-    CircuitAddMemberRequest:
-      type: object
-      required:
-        - eventId
-      properties:
-        eventId:
-          type: string
-          format: uuid
-          example: 00000000-0000-0000-0000-000000000000
-        pointsOverride:
-          $ref: '#/components/schemas/CircuitPoints'
-    CircuitUpdateMemberRequest:
-      type: object
-      properties:
-        orderIndex:
-          type: integer
-          minimum: 0
-          description: New member order. Omit to keep the current order.
-          example: 0
-        pointsOverride:
-          $ref: '#/components/schemas/CircuitPoints'
     ParticipationStatus:
       type: string
       description: Lifecycle state of a team's event entry. Seeded CONFIRMED in the MVP bypass.

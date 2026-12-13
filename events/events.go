@@ -175,7 +175,7 @@ type Repository interface {
 	// commit. A false result means no bracket has been committed.
 	GetBracketSnapshot(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 	// ListEventsForCircuit returns the events that belong to a circuit, ordered
-	// by start time (via the circuit-events GSI).
+	// by start time.
 	ListEventsForCircuit(ctx context.Context, circuitID uuid.UUID) ([]Event, error)
 }
 
@@ -326,6 +326,8 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 		Tiebreakers:              event.Tiebreakers,
 		ChampionTeamID:           existingEvent.ChampionTeamID,
 		PlayoffFieldSize:         event.PlayoffFieldSize,
+		CircuitID:                event.CircuitID,
+		CircuitPointsOverride:    event.CircuitPointsOverride,
 	}
 
 	if finalStandings != nil {

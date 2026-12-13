@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
+	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,14 +26,26 @@ func testAPICircuit() circuits.Circuit {
 		EndDate:       time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
 		Status:        circuits.CircuitStatusActive,
 		DefaultPoints: circuits.PointsPerPosition{1: 100, 2: 80},
-		Members: []circuits.MemberEvent{
-			{EventID: uuid.MustParse("33333333-3333-3333-3333-333333333333"), OrderIndex: 0},
-		},
+	}
+}
+
+func testAPICircuitEvent(circuitID uuid.UUID) events.Event {
+	return events.Event{
+		ID:                    uuid.MustParse("33333333-3333-3333-3333-333333333333"),
+		Version:               2,
+		Name:                  "Spring Tournament",
+		TimeZone:              time.UTC,
+		StartTime:             time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC),
+		EndTime:               time.Date(2026, 4, 1, 18, 0, 0, 0, time.UTC),
+		RegistrationCloseTime: time.Date(2026, 3, 30, 12, 0, 0, 0, time.UTC),
+		Phase:                 events.EventPhaseQualifying,
+		CircuitID:             &circuitID,
 	}
 }
 
 func TestCircuitsMuxRoutes(t *testing.T) {
 	circuit := testAPICircuit()
+	circuitEvent := testAPICircuitEvent(circuit.ID)
 	var gotCircuitID uuid.UUID
 	mock := &mockDB{
 		GetCircuitFunc: func(_ context.Context, id uuid.UUID) (circuits.Circuit, error) {
@@ -41,6 +54,10 @@ func TestCircuitsMuxRoutes(t *testing.T) {
 		},
 		ListCircuitsFunc: func(_ context.Context) ([]circuits.Circuit, error) {
 			return []circuits.Circuit{circuit}, nil
+		},
+		ListEventsForCircuitFunc: func(_ context.Context, circuitID uuid.UUID) ([]events.Event, error) {
+			assert.Equal(t, circuit.ID, circuitID)
+			return []events.Event{circuitEvent}, nil
 		},
 	}
 	api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
@@ -66,7 +83,9 @@ func TestCircuitsMuxRoutes(t *testing.T) {
 		assert.Equal(t, circuit.ID, *body.Circuit.Id)
 		require.NotNil(t, body.Circuit.Events)
 		require.Len(t, *body.Circuit.Events, 1)
-		assert.Equal(t, circuit.Members[0].EventID, (*body.Circuit.Events)[0].EventId)
+		assert.Equal(t, circuitEvent.ID, *(*body.Circuit.Events)[0].Id)
+		require.NotNil(t, (*body.Circuit.Events)[0].CircuitId)
+		assert.Equal(t, circuit.ID, *(*body.Circuit.Events)[0].CircuitId)
 	})
 
 	t.Run("circuit list request reaches the handler", func(t *testing.T) {
@@ -247,25 +266,6 @@ func TestCircuitHandlerErrors(t *testing.T) {
 		switch r := resp.(type) {
 		case PatchEventsV1CircuitsByIdCircuitId409JSONResponse:
 			assert.Equal(t, Conflict, r.Code)
-		default:
-			t.Fatalf("unexpected response type: %T", resp)
-		}
-	})
-
-	t.Run("removing a missing member is a 404", func(t *testing.T) {
-		mock := &mockDB{
-			RemoveMemberEventFunc: func(_ context.Context, _ uuid.UUID, _ int, _ uuid.UUID) (circuits.Circuit, error) {
-				return circuits.Circuit{}, circuits.NewMemberEventDoesNotExistError("missing", nil)
-			},
-		}
-		resp, err := newAPI(mock).DeleteEventsV1CircuitsByIdCircuitIdEventsEventId(ctxWithLogger(context.Background(), noopLogger), DeleteEventsV1CircuitsByIdCircuitIdEventsEventIdRequestObject{
-			CircuitId: uuid.New(),
-			EventId:   uuid.New(),
-		})
-		require.NoError(t, err)
-		switch r := resp.(type) {
-		case DeleteEventsV1CircuitsByIdCircuitIdEventsEventId404JSONResponse:
-			assert.Equal(t, NotFound, r.Code)
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}

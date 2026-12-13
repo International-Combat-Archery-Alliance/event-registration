@@ -28,6 +28,7 @@ type mockRepository struct {
 	GetBracketSnapshotFunc         func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 	FinalizeEventFunc              func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error
 	GetFinalStandingsFunc          func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
+	ListEventsForCircuitFunc       func(ctx context.Context, circuitID uuid.UUID) ([]Event, error)
 }
 
 func (m *mockRepository) GetEvent(ctx context.Context, id uuid.UUID) (Event, error) {
@@ -104,6 +105,13 @@ func (m *mockRepository) GetFinalStandings(ctx context.Context, eventID uuid.UUI
 		return m.GetFinalStandingsFunc(ctx, eventID)
 	}
 	return games.FinalStandings{}, false, nil
+}
+
+func (m *mockRepository) ListEventsForCircuit(ctx context.Context, circuitID uuid.UUID) ([]Event, error) {
+	if m.ListEventsForCircuitFunc != nil {
+		return m.ListEventsForCircuitFunc(ctx, circuitID)
+	}
+	return nil, nil
 }
 
 func TestUpdateEvent(t *testing.T) {

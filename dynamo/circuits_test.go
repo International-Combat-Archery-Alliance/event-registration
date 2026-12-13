@@ -2,10 +2,12 @@ package dynamo
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
+	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
@@ -29,6 +31,19 @@ func testCircuit(name string, startDate time.Time) circuits.Circuit {
 	}
 }
 
+func testCircuitEvent(eventID, circuitID uuid.UUID, startTime time.Time) events.Event {
+	return events.Event{
+		ID:                    eventID,
+		Version:               1,
+		Name:                  "Circuit Event",
+		StartTime:             startTime,
+		EndTime:               startTime.Add(time.Hour),
+		RegistrationCloseTime: startTime.Add(-time.Hour),
+		Phase:                 events.EventPhaseSetup,
+		CircuitID:             &circuitID,
+	}
+}
+
 func TestCreateAndGetCircuit(t *testing.T) {
 	ctx := context.Background()
 
@@ -47,7 +62,6 @@ func TestCreateAndGetCircuit(t *testing.T) {
 		assert.True(t, circuit.EndDate.Equal(got.EndDate))
 		assert.Equal(t, circuit.Status, got.Status)
 		assert.Equal(t, circuit.DefaultPoints, got.DefaultPoints)
-		assert.Empty(t, got.Members)
 	})
 
 	t.Run("get missing circuit returns not-exist", func(t *testing.T) {
@@ -77,13 +91,10 @@ func TestListCircuits(t *testing.T) {
 	assert.Equal(t, "Early Circuit", listed[0].Name)
 	assert.Equal(t, "Middle Circuit", listed[1].Name)
 	assert.Equal(t, "Late Circuit", listed[2].Name)
-	for _, circuit := range listed {
-		assert.Empty(t, circuit.Members)
-	}
 
-	// Membership rows are not circuit masters.
-	_, err = db.AddMemberEvent(ctx, early.ID, early.Version, circuits.MemberEvent{EventID: uuid.New()})
-	require.NoError(t, err)
+	event := testCircuitEvent(uuid.New(), early.ID, time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC))
+	require.NoError(t, db.CreateEvent(ctx, event))
+
 	listed, err = db.ListCircuits(ctx)
 	require.NoError(t, err)
 	assert.Len(t, listed, 3)
@@ -95,10 +106,6 @@ func TestUpdateCircuit(t *testing.T) {
 
 	circuit := testCircuit("Original Circuit", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, db.CreateCircuit(ctx, circuit))
-
-	eventID := uuid.New()
-	_, err := db.AddMemberEvent(ctx, circuit.ID, circuit.Version, circuits.MemberEvent{EventID: eventID})
-	require.NoError(t, err)
 
 	current, err := db.GetCircuit(ctx, circuit.ID)
 	require.NoError(t, err)
@@ -117,8 +124,6 @@ func TestUpdateCircuit(t *testing.T) {
 	got, err := db.GetCircuit(ctx, circuit.ID)
 	require.NoError(t, err)
 	assert.Equal(t, updated.Version, got.Version)
-	require.Len(t, got.Members, 1)
-	assert.Equal(t, eventID, got.Members[0].EventID)
 
 	stale := got
 	stale.Version = got.Version + 1
@@ -129,96 +134,6 @@ func TestUpdateCircuit(t *testing.T) {
 	assert.Equal(t, circuits.REASON_VERSION_CONFLICT, circuitErr.Reason)
 }
 
-func TestCircuitMembership(t *testing.T) {
-	ctx := context.Background()
-	resetTable(ctx)
-
-	circuit := testCircuit("Membership Circuit", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
-	require.NoError(t, db.CreateCircuit(ctx, circuit))
-
-	firstEventID := uuid.New()
-	secondEventID := uuid.New()
-
-	withFirst, err := db.AddMemberEvent(ctx, circuit.ID, 1, circuits.MemberEvent{EventID: firstEventID})
-	require.NoError(t, err)
-	assert.Equal(t, 2, withFirst.Version)
-	require.Len(t, withFirst.Members, 1)
-	assert.Equal(t, firstEventID, withFirst.Members[0].EventID)
-	assert.Equal(t, 0, withFirst.Members[0].OrderIndex)
-
-	withSecond, err := db.AddMemberEvent(ctx, circuit.ID, withFirst.Version, circuits.MemberEvent{EventID: secondEventID, OrderIndex: 1})
-	require.NoError(t, err)
-	assert.Equal(t, 3, withSecond.Version)
-	require.Len(t, withSecond.Members, 2)
-
-	override := circuits.PointsPerPosition{1: 10}
-	withUpdated, err := db.UpdateMemberEvent(ctx, circuit.ID, withSecond.Version, circuits.MemberEvent{
-		EventID:        secondEventID,
-		OrderIndex:     5,
-		PointsOverride: &override,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 4, withUpdated.Version)
-	require.Len(t, withUpdated.Members, 2)
-	assert.Equal(t, firstEventID, withUpdated.Members[0].EventID)
-	assert.Equal(t, secondEventID, withUpdated.Members[1].EventID)
-	assert.Equal(t, 5, withUpdated.Members[1].OrderIndex)
-	require.NotNil(t, withUpdated.Members[1].PointsOverride)
-	assert.Equal(t, override, *withUpdated.Members[1].PointsOverride)
-
-	withRemoved, err := db.RemoveMemberEvent(ctx, circuit.ID, withUpdated.Version, firstEventID)
-	require.NoError(t, err)
-	assert.Equal(t, 5, withRemoved.Version)
-	require.Len(t, withRemoved.Members, 1)
-	assert.Equal(t, secondEventID, withRemoved.Members[0].EventID)
-
-	t.Run("stale version is a conflict", func(t *testing.T) {
-		_, err := db.AddMemberEvent(ctx, circuit.ID, 1, circuits.MemberEvent{EventID: uuid.New()})
-		require.Error(t, err)
-		var circuitErr *circuits.Error
-		require.ErrorAs(t, err, &circuitErr)
-		assert.Equal(t, circuits.REASON_VERSION_CONFLICT, circuitErr.Reason)
-	})
-
-	t.Run("duplicate member is rejected", func(t *testing.T) {
-		current, err := db.GetCircuit(ctx, circuit.ID)
-		require.NoError(t, err)
-		_, err = db.AddMemberEvent(ctx, circuit.ID, current.Version, circuits.MemberEvent{EventID: secondEventID})
-		require.Error(t, err)
-		var circuitErr *circuits.Error
-		require.ErrorAs(t, err, &circuitErr)
-		assert.Equal(t, circuits.REASON_MEMBER_EVENT_ALREADY_EXISTS, circuitErr.Reason)
-	})
-
-	t.Run("updating a missing member is not found", func(t *testing.T) {
-		current, err := db.GetCircuit(ctx, circuit.ID)
-		require.NoError(t, err)
-		_, err = db.UpdateMemberEvent(ctx, circuit.ID, current.Version, circuits.MemberEvent{EventID: uuid.New()})
-		require.Error(t, err)
-		var circuitErr *circuits.Error
-		require.ErrorAs(t, err, &circuitErr)
-		assert.Equal(t, circuits.REASON_MEMBER_EVENT_DOES_NOT_EXIST, circuitErr.Reason)
-	})
-
-	t.Run("removing a missing member is not found", func(t *testing.T) {
-		current, err := db.GetCircuit(ctx, circuit.ID)
-		require.NoError(t, err)
-		_, err = db.RemoveMemberEvent(ctx, circuit.ID, current.Version, uuid.New())
-		require.Error(t, err)
-		var circuitErr *circuits.Error
-		require.ErrorAs(t, err, &circuitErr)
-		assert.Equal(t, circuits.REASON_MEMBER_EVENT_DOES_NOT_EXIST, circuitErr.Reason)
-	})
-
-	t.Run("membership write against a missing circuit is not found", func(t *testing.T) {
-		_, err := db.AddMemberEvent(ctx, uuid.New(), 1, circuits.MemberEvent{EventID: uuid.New()})
-		require.Error(t, err)
-		var circuitErr *circuits.Error
-		require.ErrorAs(t, err, &circuitErr)
-		assert.Equal(t, circuits.REASON_CIRCUIT_DOES_NOT_EXIST, circuitErr.Reason)
-	})
-}
-
 func TestCircuitRowsDoNotPolluteExistingListings(t *testing.T) {
 	ctx := context.Background()
 	resetTable(ctx)
@@ -226,14 +141,14 @@ func TestCircuitRowsDoNotPolluteExistingListings(t *testing.T) {
 	circuit := testCircuit("GSI Guard Circuit", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, db.CreateCircuit(ctx, circuit))
 
-	eventID := uuid.New()
-	teamID := uuid.New()
-	_, err := db.AddMemberEvent(ctx, circuit.ID, circuit.Version, circuits.MemberEvent{EventID: eventID})
-	require.NoError(t, err)
+	startTime := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	event := testCircuitEvent(uuid.New(), circuit.ID, startTime)
+	require.NoError(t, db.CreateEvent(ctx, event))
 
+	teamID := uuid.New()
 	contribution := circuits.TeamEventResult{
 		CircuitID:      circuit.ID,
-		EventID:        eventID,
+		EventID:        event.ID,
 		TeamID:         teamID,
 		FrozenTeamName: "Alpha Archers",
 		Placement:      ptrInt(1),
@@ -248,46 +163,62 @@ func TestCircuitRowsDoNotPolluteExistingListings(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	events, err := db.GetEvents(ctx, 10, nil)
+	eventPage, err := db.GetEvents(ctx, 10, nil)
 	require.NoError(t, err)
-	assert.Empty(t, events.Data)
+	require.Len(t, eventPage.Data, 1)
+	assert.Equal(t, event.ID, eventPage.Data[0].ID)
 
 	teamsPage, err := db.ListTeams(ctx, 10, nil)
 	require.NoError(t, err)
 	assert.Empty(t, teamsPage.Data)
 
-	// The only row indexed under the event is its membership row.
-	membershipRows := queryGSI1(t, ctx, membershipSK(eventID))
-	require.Len(t, membershipRows, 1)
-	var membership membershipDynamo
-	require.NoError(t, attributevalue.UnmarshalMap(membershipRows[0], &membership))
-	assert.Equal(t, eventID.String(), membership.EventID)
-	assert.Equal(t, circuit.ID.String(), membership.CircuitID)
+	// GSI1 carries the event master under EVENT and the contribution under the
+	// team; neither the circuit master nor the contribution is indexed as an
+	// event.
+	eventRows := queryIndex(t, ctx, gsi1, eventEntityName)
+	require.Len(t, eventRows, 1)
+	var storedEvent eventDynamo
+	require.NoError(t, attributevalue.UnmarshalMap(eventRows[0], &storedEvent))
+	assert.Equal(t, event.ID.String(), storedEvent.ID)
+	assert.Equal(t, circuitPK(circuit.ID), storedEvent.GSI2PK)
 
-	// The only row indexed under the team is its contribution row.
-	contributionRows := queryGSI1(t, ctx, teamPK(teamID))
+	contributionRows := queryIndex(t, ctx, gsi1, teamPK(teamID))
 	require.Len(t, contributionRows, 1)
-	var stored teamEventResultDynamo
-	require.NoError(t, attributevalue.UnmarshalMap(contributionRows[0], &stored))
-	assert.Equal(t, "Alpha Archers", stored.FrozenTeamName)
-	assert.Equal(t, 100, stored.Points)
+	var storedContribution teamEventResultDynamo
+	require.NoError(t, attributevalue.UnmarshalMap(contributionRows[0], &storedContribution))
+	assert.Equal(t, "Alpha Archers", storedContribution.FrozenTeamName)
+	assert.Equal(t, 100, storedContribution.Points)
 
-	// The detail read loads memberships but not contributions.
+	// GSI2 lists exactly the circuit's event.
+	circuitEventRows := queryIndex(t, ctx, gsi2, circuitPK(circuit.ID))
+	require.Len(t, circuitEventRows, 1)
+	var circuitEvent eventDynamo
+	require.NoError(t, attributevalue.UnmarshalMap(circuitEventRows[0], &circuitEvent))
+	assert.Equal(t, eventPK(event.ID), circuitEvent.PK)
+	assert.Equal(t, fmt.Sprintf("%s#%s#%s", eventEntityName, startTime.Format(time.RFC3339), event.ID), circuitEvent.GSI2SK)
+
+	circuitEvents, err := db.ListEventsForCircuit(ctx, circuit.ID)
+	require.NoError(t, err)
+	require.Len(t, circuitEvents, 1)
+	assert.Equal(t, event.ID, circuitEvents[0].ID)
+	require.NotNil(t, circuitEvents[0].CircuitID)
+	assert.Equal(t, circuit.ID, *circuitEvents[0].CircuitID)
+
+	// The circuit detail reads the master only; member events are separate.
 	got, err := db.GetCircuit(ctx, circuit.ID)
 	require.NoError(t, err)
-	require.Len(t, got.Members, 1)
-	assert.Equal(t, eventID, got.Members[0].EventID)
+	assert.Equal(t, circuit.ID, got.ID)
 }
 
-func queryGSI1(t *testing.T, ctx context.Context, gsi1pk string) []map[string]types.AttributeValue {
+func queryIndex(t *testing.T, ctx context.Context, indexName, partitionKey string) []map[string]types.AttributeValue {
 	t.Helper()
 	expr, err := expression.NewBuilder().
-		WithKeyCondition(expression.Key("GSI1PK").Equal(expression.Value(gsi1pk))).
+		WithKeyCondition(expression.Key(indexName + "PK").Equal(expression.Value(partitionKey))).
 		Build()
 	require.NoError(t, err)
 
 	out, err := dynamoClient.Query(ctx, &dynamodb.QueryInput{
-		IndexName:                 aws.String(gsi1),
+		IndexName:                 aws.String(indexName),
 		TableName:                 aws.String(tableName),
 		KeyConditionExpression:    expr.KeyCondition(),
 		ExpressionAttributeNames:  expr.Names(),

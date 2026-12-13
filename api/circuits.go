@@ -37,7 +37,7 @@ func (a *API) GetEventsV1Circuits(ctx context.Context, request GetEventsV1Circui
 
 	respCircuits := make([]Circuit, 0, len(result))
 	for _, circuit := range result {
-		respCircuit, err := circuitToApiCircuit(circuit, false)
+		respCircuit, err := circuitToApiCircuit(circuit)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -106,7 +106,7 @@ func (a *API) PostEventsV1Circuits(ctx context.Context, request PostEventsV1Circ
 		return PostEventsV1Circuits500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
 	}
 
-	respCircuit, err := circuitToApiCircuit(created, false)
+	respCircuit, err := circuitToApiCircuit(created)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -145,7 +145,7 @@ func (a *API) GetEventsV1CircuitsByIdCircuitId(ctx context.Context, request GetE
 		return GetEventsV1CircuitsByIdCircuitId500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
 	}
 
-	respCircuit, err := circuitToApiCircuit(circuit, true)
+	respCircuit, err := circuitToApiCircuit(circuit)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -156,6 +156,36 @@ func (a *API) GetEventsV1CircuitsByIdCircuitId(ctx context.Context, request GetE
 			Message: "Failed to get circuit",
 		}, nil
 	}
+
+	circuitEvents, err := a.db.ListEventsForCircuit(ctx, circuit.ID)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch circuit events", "error", err)
+
+		return GetEventsV1CircuitsByIdCircuitId500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to get circuit",
+		}, nil
+	}
+
+	apiEvents := make([]Event, 0, len(circuitEvents))
+	for _, circuitEvent := range circuitEvents {
+		apiEvent, err := eventToApiEvent(circuitEvent)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			logger.Error("Failed to convert circuit event into api type", "error", err)
+
+			return GetEventsV1CircuitsByIdCircuitId500JSONResponse{
+				Code:    InternalError,
+				Message: "Failed to get circuit",
+			}, nil
+		}
+		apiEvents = append(apiEvents, apiEvent)
+	}
+	respCircuit.Events = &apiEvents
+
 	return GetEventsV1CircuitsByIdCircuitId200JSONResponse{Circuit: respCircuit}, nil
 }
 
@@ -217,7 +247,7 @@ func (a *API) PatchEventsV1CircuitsByIdCircuitId(ctx context.Context, request Pa
 		}
 	}
 
-	respCircuit, err := circuitToApiCircuit(saved, true)
+	respCircuit, err := circuitToApiCircuit(saved)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -231,156 +261,6 @@ func (a *API) PatchEventsV1CircuitsByIdCircuitId(ctx context.Context, request Pa
 	return PatchEventsV1CircuitsByIdCircuitId200JSONResponse(respCircuit), nil
 }
 
-func (a *API) PostEventsV1CircuitsByIdCircuitIdEvents(ctx context.Context, request PostEventsV1CircuitsByIdCircuitIdEventsRequestObject) (PostEventsV1CircuitsByIdCircuitIdEventsResponseObject, error) {
-	ctx, span := a.tracer.Start(ctx, "PostEventsV1CircuitsByIdCircuitIdEvents")
-	defer span.End()
-
-	logger := a.getLoggerOrBaseLogger(ctx)
-
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	var pointsOverride *circuits.PointsPerPosition
-	if request.Body.PointsOverride != nil {
-		override, err := apiCircuitPointsToDomain(*request.Body.PointsOverride)
-		if err != nil {
-			logger.Error("Invalid member points override", slog.String("error", err.Error()))
-			return PostEventsV1CircuitsByIdCircuitIdEvents400JSONResponse{
-				Code:    InvalidBody,
-				Message: "Invalid member body",
-			}, nil
-		}
-		pointsOverride = &override
-	}
-
-	updated, err := circuits.AddMemberEvent(ctx, a.db, request.CircuitId, request.Body.EventId, pointsOverride)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to add a circuit member event", "error", err)
-
-		mapped := mapCircuitError(err, "Failed to add the circuit member event")
-		switch mapped.Status {
-		case http.StatusBadRequest:
-			return PostEventsV1CircuitsByIdCircuitIdEvents400JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		case http.StatusNotFound:
-			return PostEventsV1CircuitsByIdCircuitIdEvents404JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		case http.StatusConflict:
-			return PostEventsV1CircuitsByIdCircuitIdEvents409JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		default:
-			return PostEventsV1CircuitsByIdCircuitIdEvents500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		}
-	}
-
-	respCircuit, err := circuitToApiCircuit(updated, true)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to convert circuit into api type", "error", err)
-
-		return PostEventsV1CircuitsByIdCircuitIdEvents500JSONResponse{
-			Code:    InternalError,
-			Message: "Failed to add the circuit member event",
-		}, nil
-	}
-	return PostEventsV1CircuitsByIdCircuitIdEvents200JSONResponse(respCircuit), nil
-}
-
-func (a *API) PatchEventsV1CircuitsByIdCircuitIdEventsEventId(ctx context.Context, request PatchEventsV1CircuitsByIdCircuitIdEventsEventIdRequestObject) (PatchEventsV1CircuitsByIdCircuitIdEventsEventIdResponseObject, error) {
-	ctx, span := a.tracer.Start(ctx, "PatchEventsV1CircuitsByIdCircuitIdEventsEventId")
-	defer span.End()
-
-	logger := a.getLoggerOrBaseLogger(ctx)
-
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	var pointsOverride *circuits.PointsPerPosition
-	if request.Body.PointsOverride != nil {
-		override, err := apiCircuitPointsToDomain(*request.Body.PointsOverride)
-		if err != nil {
-			logger.Error("Invalid member points override", slog.String("error", err.Error()))
-			return PatchEventsV1CircuitsByIdCircuitIdEventsEventId400JSONResponse{
-				Code:    InvalidBody,
-				Message: "Invalid member body",
-			}, nil
-		}
-		pointsOverride = &override
-	}
-
-	updated, err := circuits.UpdateMemberEvent(ctx, a.db, request.CircuitId, request.EventId, request.Body.OrderIndex, pointsOverride)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to update a circuit member event", "error", err)
-
-		mapped := mapCircuitError(err, "Failed to update the circuit member event")
-		switch mapped.Status {
-		case http.StatusBadRequest:
-			return PatchEventsV1CircuitsByIdCircuitIdEventsEventId400JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		case http.StatusNotFound:
-			return PatchEventsV1CircuitsByIdCircuitIdEventsEventId404JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		case http.StatusConflict:
-			return PatchEventsV1CircuitsByIdCircuitIdEventsEventId409JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		default:
-			return PatchEventsV1CircuitsByIdCircuitIdEventsEventId500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		}
-	}
-
-	respCircuit, err := circuitToApiCircuit(updated, true)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to convert circuit into api type", "error", err)
-
-		return PatchEventsV1CircuitsByIdCircuitIdEventsEventId500JSONResponse{
-			Code:    InternalError,
-			Message: "Failed to update the circuit member event",
-		}, nil
-	}
-	return PatchEventsV1CircuitsByIdCircuitIdEventsEventId200JSONResponse(respCircuit), nil
-}
-
-func (a *API) DeleteEventsV1CircuitsByIdCircuitIdEventsEventId(ctx context.Context, request DeleteEventsV1CircuitsByIdCircuitIdEventsEventIdRequestObject) (DeleteEventsV1CircuitsByIdCircuitIdEventsEventIdResponseObject, error) {
-	ctx, span := a.tracer.Start(ctx, "DeleteEventsV1CircuitsByIdCircuitIdEventsEventId")
-	defer span.End()
-
-	logger := a.getLoggerOrBaseLogger(ctx)
-
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	updated, err := circuits.RemoveMemberEvent(ctx, a.db, request.CircuitId, request.EventId)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to remove a circuit member event", "error", err)
-
-		mapped := mapCircuitError(err, "Failed to remove the circuit member event")
-		switch mapped.Status {
-		case http.StatusNotFound:
-			return DeleteEventsV1CircuitsByIdCircuitIdEventsEventId404JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		case http.StatusConflict:
-			return DeleteEventsV1CircuitsByIdCircuitIdEventsEventId409JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		default:
-			return DeleteEventsV1CircuitsByIdCircuitIdEventsEventId500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
-		}
-	}
-
-	respCircuit, err := circuitToApiCircuit(updated, true)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to convert circuit into api type", "error", err)
-
-		return DeleteEventsV1CircuitsByIdCircuitIdEventsEventId500JSONResponse{
-			Code:    InternalError,
-			Message: "Failed to remove the circuit member event",
-		}, nil
-	}
-	return DeleteEventsV1CircuitsByIdCircuitIdEventsEventId200JSONResponse(respCircuit), nil
-}
-
 type circuitHTTPError struct {
 	Status  int
 	Code    ErrorCode
@@ -391,14 +271,10 @@ func mapCircuitError(err error, fallbackMessage string) circuitHTTPError {
 	var circuitErr *circuits.Error
 	if errors.As(err, &circuitErr) {
 		switch circuitErr.Reason {
-		case circuits.REASON_CIRCUIT_DOES_NOT_EXIST, circuits.REASON_MEMBER_EVENT_DOES_NOT_EXIST:
+		case circuits.REASON_CIRCUIT_DOES_NOT_EXIST:
 			return circuitHTTPError{http.StatusNotFound, NotFound, circuitErr.Message}
 		case circuits.REASON_VERSION_CONFLICT:
 			return circuitHTTPError{http.StatusConflict, Conflict, "Circuit changed concurrently; refetch and retry"}
-		case circuits.REASON_MEMBER_EVENT_ALREADY_EXISTS:
-			return circuitHTTPError{http.StatusConflict, Conflict, "Event is already a member of this circuit"}
-		case circuits.REASON_EVENT_ALREADY_IN_CIRCUIT:
-			return circuitHTTPError{http.StatusConflict, Conflict, circuitErr.Message}
 		case circuits.REASON_INVALID_CIRCUIT:
 			return circuitHTTPError{http.StatusBadRequest, InvalidBody, circuitErr.Message}
 		}
@@ -406,7 +282,7 @@ func mapCircuitError(err error, fallbackMessage string) circuitHTTPError {
 	return circuitHTTPError{http.StatusInternalServerError, InternalError, fallbackMessage}
 }
 
-func circuitToApiCircuit(circuit circuits.Circuit, includeMembers bool) (Circuit, error) {
+func circuitToApiCircuit(circuit circuits.Circuit) (Circuit, error) {
 	status, err := circuitStatusToApiStatus(circuit.Status)
 	if err != nil {
 		return Circuit{}, err
@@ -423,21 +299,6 @@ func circuitToApiCircuit(circuit circuits.Circuit, includeMembers bool) (Circuit
 	}
 	if circuit.Description != "" {
 		apiCircuit.Description = ptr.String(circuit.Description)
-	}
-	if includeMembers {
-		members := make([]CircuitMemberEvent, 0, len(circuit.Members))
-		for _, member := range circuit.Members {
-			apiMember := CircuitMemberEvent{
-				EventId:    member.EventID,
-				OrderIndex: member.OrderIndex,
-			}
-			if member.PointsOverride != nil {
-				override := circuitPointsToApi(*member.PointsOverride)
-				apiMember.PointsOverride = &override
-			}
-			members = append(members, apiMember)
-		}
-		apiCircuit.Events = &members
 	}
 	return apiCircuit, nil
 }

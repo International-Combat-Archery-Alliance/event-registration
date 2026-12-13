@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
 	"github.com/Rhymond/go-money"
@@ -370,6 +371,55 @@ func TestPatchEventsV1Id(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response type: %T", resp)
 		}
+	})
+
+	t.Run("patch associates the event with a circuit", func(t *testing.T) {
+		eventID := uuid.New()
+		circuitID := uuid.New()
+		now := time.Now()
+
+		var written events.Event
+		mock := &mockDB{
+			GetEventFunc: func(_ context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{ID: id, Version: 1, Name: "Original Event"}, nil
+			},
+			UpdateEventFunc: func(_ context.Context, event events.Event) error {
+				written = event
+				return nil
+			},
+		}
+		api := newEventsTestAPI(mock, LOCAL)
+		override := CircuitPoints{"1": 25, "2": 10}
+		reqBody := Event{
+			Name:                  "Circuit Event",
+			TimeZone:              ptr.String("UTC"),
+			StartTime:             now,
+			EndTime:               now.Add(time.Hour),
+			RegistrationCloseTime: now.Add(-time.Hour),
+			RegistrationOptions:   []EventRegistrationOption{{RegistrationType: ByIndividual, Price: Money{Amount: 1000, Currency: "USD"}}},
+			AllowedTeamSizeRange:  Range{Min: 1, Max: 4},
+			CircuitId:             &circuitID,
+			CircuitPointsOverride: &override,
+		}
+
+		resp, err := api.PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger), PatchEventsV1IdRequestObject{
+			Id:   eventID,
+			Body: &reqBody,
+		})
+		require.NoError(t, err)
+
+		updated, ok := resp.(PatchEventsV1Id200JSONResponse)
+		require.True(t, ok, "unexpected response type: %T", resp)
+
+		require.NotNil(t, written.CircuitID)
+		assert.Equal(t, circuitID, *written.CircuitID)
+		require.NotNil(t, written.CircuitPointsOverride)
+		assert.Equal(t, circuits.PointsPerPosition{1: 25, 2: 10}, *written.CircuitPointsOverride)
+
+		require.NotNil(t, updated.Event.CircuitId)
+		assert.Equal(t, circuitID, *updated.Event.CircuitId)
+		require.NotNil(t, updated.Event.CircuitPointsOverride)
+		assert.Equal(t, override, *updated.Event.CircuitPointsOverride)
 	})
 
 	t.Run("invalid request body", func(t *testing.T) {

@@ -26,10 +26,6 @@ func validCircuit() Circuit {
 func TestCircuitValidate(t *testing.T) {
 	t.Run("valid circuit passes", func(t *testing.T) {
 		circuit := validCircuit()
-		circuit.Members = []MemberEvent{
-			{EventID: uuid.New(), OrderIndex: 0},
-			{EventID: uuid.New(), OrderIndex: 1},
-		}
 		require.NoError(t, circuit.Validate())
 	})
 
@@ -66,16 +62,6 @@ func TestCircuitValidate(t *testing.T) {
 		require.Error(t, circuit.Validate())
 
 		circuit.DefaultPoints = PointsPerPosition{}
-		require.Error(t, circuit.Validate())
-	})
-
-	t.Run("member events must be unique", func(t *testing.T) {
-		circuit := validCircuit()
-		eventID := uuid.New()
-		circuit.Members = []MemberEvent{
-			{EventID: eventID, OrderIndex: 0},
-			{EventID: eventID, OrderIndex: 1},
-		}
 		require.Error(t, circuit.Validate())
 	})
 }

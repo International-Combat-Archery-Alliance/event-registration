@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/slices"
@@ -28,6 +29,8 @@ type eventDynamo struct {
 	SK                       string
 	GSI1PK                   string
 	GSI1SK                   string
+	GSI2PK                   string `dynamodbav:",omitempty"`
+	GSI2SK                   string `dynamodbav:",omitempty"`
 	ID                       string
 	Version                  int
 	Name                     string
@@ -52,6 +55,8 @@ type eventDynamo struct {
 	Tiebreakers              []string
 	ChampionTeamID           *string
 	PlayoffFieldSize         *int `dynamodbav:",omitempty"`
+	CircuitID                *string
+	CircuitPointsOverride    map[string]int `dynamodbav:",omitempty"`
 }
 
 type pendingQualifyingWriteDynamo struct {
@@ -99,11 +104,24 @@ func newEventDynamo(event events.Event) eventDynamo {
 		media = slices.Map(event.Media, eventMediaItemToDynamo)
 	}
 
+	var circuitPointsOverride map[string]int
+	if event.CircuitPointsOverride != nil {
+		circuitPointsOverride = defaultPointsToDynamo(*event.CircuitPointsOverride)
+	}
+
+	var gsi2PK, gsi2SK string
+	if event.CircuitID != nil {
+		gsi2PK = circuitPK(*event.CircuitID)
+		gsi2SK = fmt.Sprintf("%s#%s#%s", eventEntityName, event.StartTime.UTC().Format(time.RFC3339), event.ID)
+	}
+
 	return eventDynamo{
 		PK:            eventPK(event.ID),
 		SK:            eventSK(event.ID),
 		GSI1PK:        eventEntityName,
 		GSI1SK:        fmt.Sprintf("%s#%s#%s", eventEntityName, event.StartTime, event.ID),
+		GSI2PK:        gsi2PK,
+		GSI2SK:        gsi2SK,
 		ID:            event.ID.String(),
 		Version:       event.Version,
 		Name:          event.Name,
@@ -135,6 +153,8 @@ func newEventDynamo(event events.Event) eventDynamo {
 		Tiebreakers:            tiebreakersToDynamo(event.Tiebreakers),
 		ChampionTeamID:         uuidPtrToStringPtr(event.ChampionTeamID),
 		PlayoffFieldSize:       event.PlayoffFieldSize,
+		CircuitID:              uuidPtrToStringPtr(event.CircuitID),
+		CircuitPointsOverride:  circuitPointsOverride,
 	}
 }
 
@@ -202,6 +222,20 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		championTeamID = &id
 	}
 
+	circuitID, err := stringPtrToUUIDPtr(event.CircuitID)
+	if err != nil {
+		panic(fmt.Sprintf("failed to unmarshal circuit ID from DB: %s", err))
+	}
+
+	var circuitPointsOverride *circuits.PointsPerPosition
+	if event.CircuitPointsOverride != nil {
+		points, err := defaultPointsFromDynamo(event.CircuitPointsOverride)
+		if err != nil {
+			panic(fmt.Sprintf("failed to unmarshal circuit points override from DB: %s", err))
+		}
+		circuitPointsOverride = &points
+	}
+
 	pending, err := pendingQualifyingWriteFromDynamo(event.PendingQualifyingWrite)
 	if err != nil {
 		panic(fmt.Sprintf("failed to unmarshal pending qualifying write from DB: %s", err))
@@ -236,6 +270,8 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		Tiebreakers:              tiebreakersFromDynamo(event.Tiebreakers),
 		ChampionTeamID:           championTeamID,
 		PlayoffFieldSize:         event.PlayoffFieldSize,
+		CircuitID:                circuitID,
+		CircuitPointsOverride:    circuitPointsOverride,
 	}
 }
 
@@ -449,6 +485,39 @@ func (d *DB) GetEvents(ctx context.Context, limit int32, cursor *string) (events
 		Cursor:      newCursor,
 		HasNextPage: hasNextPage,
 	}, nil
+}
+
+func (d *DB) ListEventsForCircuit(ctx context.Context, circuitID uuid.UUID) ([]events.Event, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	keyCond := expression.Key("GSI2PK").Equal(expression.Value(circuitPK(circuitID)))
+	expr, err := expression.NewBuilder().WithKeyCondition(keyCond).Build()
+	if err != nil {
+		return nil, events.NewFailedToFetchError("Failed to build circuit events query", err)
+	}
+
+	result, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
+		IndexName:                 aws.String(gsi2),
+		TableName:                 aws.String(d.tableName),
+		KeyConditionExpression:    expr.KeyCondition(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+		ScanIndexForward:          aws.Bool(true),
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, events.NewTimeoutError("ListEventsForCircuit timed out")
+		}
+		return nil, events.NewFailedToFetchError(fmt.Sprintf("Failed to fetch events for circuit with ID %q", circuitID), err)
+	}
+
+	var dynamoItems []eventDynamo
+	if err := attributevalue.UnmarshalListOfMaps(result.Items, &dynamoItems); err != nil {
+		panic(fmt.Sprintf("failed to unmarshal dynamo events: %s", err))
+	}
+
+	return slices.Map(dynamoItems, eventFromEventDynamo), nil
 }
 
 func (d *DB) UpdateEvent(ctx context.Context, event events.Event) error {
