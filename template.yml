@@ -65,6 +65,7 @@ Resources:
               - dynamodb:DeleteItem
               - dynamodb:Query
               - dynamodb:Scan
+              - dynamodb:TransactWriteItems
             Resource: 
               - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/event-registration"
               - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/event-registration/index/*"
