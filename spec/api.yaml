@@ -569,6 +569,53 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /events/v1/circuits/by-id/{circuitId}/standings:
+    get:
+      operationId: GetEventsV1CircuitsByIdCircuitIdStandings
+      summary: Get circuit standings
+      description: Public standings for a circuit. Ordered by total points descending; ties break on best placement, then team name.
+      security: []
+      parameters:
+        - name: circuitId
+          in: path
+          description: ID of the circuit
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: The circuit standings, best first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - standings
+                properties:
+                  standings:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CircuitStanding'
+        '400':
+          description: Bad request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Circuit not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unknown server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /events/v1/{eventId}/teams:
     get:
       operationId: GetEventsV1EventIdTeams
@@ -2138,6 +2185,29 @@ components:
           description: The circuit's events, ordered by start time. Populated only by the circuit detail endpoint.
           items:
             $ref: '#/components/schemas/Event'
+    CircuitStanding:
+      type: object
+      required:
+        - teamId
+        - teamName
+        - points
+        - bestPlacement
+      properties:
+        teamId:
+          type: string
+          format: uuid
+          example: 00000000-0000-0000-0000-000000000000
+        teamName:
+          type: string
+          example: Alpha Archers
+        points:
+          type: integer
+          example: 180
+        bestPlacement:
+          type: integer
+          nullable: true
+          description: The team's best finishing position across the circuit's events, or null when it never placed.
+          example: 2
     CircuitCreateRequest:
       type: object
       required:

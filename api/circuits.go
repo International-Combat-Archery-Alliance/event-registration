@@ -11,6 +11,7 @@ import (
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/codes"
 )
 
@@ -187,6 +188,70 @@ func (a *API) GetEventsV1CircuitsByIdCircuitId(ctx context.Context, request GetE
 	respCircuit.Events = &apiEvents
 
 	return GetEventsV1CircuitsByIdCircuitId200JSONResponse{Circuit: respCircuit}, nil
+}
+
+func (a *API) GetEventsV1CircuitsByIdCircuitIdStandings(ctx context.Context, request GetEventsV1CircuitsByIdCircuitIdStandingsRequestObject) (GetEventsV1CircuitsByIdCircuitIdStandingsResponseObject, error) {
+	ctx, span := a.tracer.Start(ctx, "GetEventsV1CircuitsByIdCircuitIdStandings")
+	defer span.End()
+
+	logger := a.getLoggerOrBaseLogger(ctx)
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	circuit, err := a.db.GetCircuit(ctx, request.CircuitId)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch a circuit", "error", err)
+
+		mapped := mapCircuitError(err, "Failed to get circuit standings")
+		if mapped.Status == http.StatusNotFound {
+			return GetEventsV1CircuitsByIdCircuitIdStandings404JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
+		}
+		return GetEventsV1CircuitsByIdCircuitIdStandings500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
+	}
+
+	memberEvents, err := a.db.ListEventsForCircuit(ctx, circuit.ID)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch circuit events", "error", err)
+
+		return GetEventsV1CircuitsByIdCircuitIdStandings500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to get circuit standings",
+		}, nil
+	}
+	memberEventIDs := make([]uuid.UUID, 0, len(memberEvents))
+	for _, memberEvent := range memberEvents {
+		memberEventIDs = append(memberEventIDs, memberEvent.ID)
+	}
+
+	results, err := a.db.ListTeamEventResults(ctx, circuit.ID)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		logger.Error("Failed to fetch circuit team event results", "error", err)
+
+		return GetEventsV1CircuitsByIdCircuitIdStandings500JSONResponse{
+			Code:    InternalError,
+			Message: "Failed to get circuit standings",
+		}, nil
+	}
+
+	rows := circuits.ComputeStandings(memberEventIDs, results)
+	standings := make([]CircuitStanding, 0, len(rows))
+	for _, row := range rows {
+		standings = append(standings, CircuitStanding{
+			TeamId:        row.TeamID,
+			TeamName:      row.TeamName,
+			Points:        row.TotalPoints,
+			BestPlacement: row.BestPlacement,
+		})
+	}
+
+	return GetEventsV1CircuitsByIdCircuitIdStandings200JSONResponse{Standings: standings}, nil
 }
 
 func (a *API) PatchEventsV1CircuitsByIdCircuitId(ctx context.Context, request PatchEventsV1CircuitsByIdCircuitIdRequestObject) (PatchEventsV1CircuitsByIdCircuitIdResponseObject, error) {

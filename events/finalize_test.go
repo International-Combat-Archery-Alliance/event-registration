@@ -14,10 +14,11 @@ import (
 )
 
 type mockCircuitRepository struct {
-	CreateCircuitFunc func(ctx context.Context, circuit circuits.Circuit) error
-	GetCircuitFunc    func(ctx context.Context, id uuid.UUID) (circuits.Circuit, error)
-	ListCircuitsFunc  func(ctx context.Context) ([]circuits.Circuit, error)
-	UpdateCircuitFunc func(ctx context.Context, circuit circuits.Circuit, expectedVersion int) (circuits.Circuit, error)
+	CreateCircuitFunc        func(ctx context.Context, circuit circuits.Circuit) error
+	GetCircuitFunc           func(ctx context.Context, id uuid.UUID) (circuits.Circuit, error)
+	ListCircuitsFunc         func(ctx context.Context) ([]circuits.Circuit, error)
+	UpdateCircuitFunc        func(ctx context.Context, circuit circuits.Circuit, expectedVersion int) (circuits.Circuit, error)
+	ListTeamEventResultsFunc func(ctx context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error)
 }
 
 func (m *mockCircuitRepository) CreateCircuit(ctx context.Context, circuit circuits.Circuit) error {
@@ -46,6 +47,13 @@ func (m *mockCircuitRepository) UpdateCircuit(ctx context.Context, circuit circu
 		return m.UpdateCircuitFunc(ctx, circuit, expectedVersion)
 	}
 	return circuits.Circuit{}, nil
+}
+
+func (m *mockCircuitRepository) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error) {
+	if m.ListTeamEventResultsFunc != nil {
+		return m.ListTeamEventResultsFunc(ctx, circuitID)
+	}
+	return nil, nil
 }
 
 func finalizeRepoForCircuit(t *testing.T, eventID uuid.UUID, existing Event, capResults func(results []circuits.TeamEventResult)) *mockRepository {

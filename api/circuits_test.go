@@ -88,6 +88,20 @@ func TestCircuitsMuxRoutes(t *testing.T) {
 		assert.Equal(t, circuit.ID, *(*body.Circuit.Events)[0].CircuitId)
 	})
 
+	t.Run("circuit standings request reaches the handler", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits/by-id/"+circuit.ID.String()+"/standings", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var body struct {
+			Standings []CircuitStanding `json:"standings"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		assert.Empty(t, body.Standings)
+	})
+
 	t.Run("circuit list request reaches the handler", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits", nil)
 		rec := httptest.NewRecorder()

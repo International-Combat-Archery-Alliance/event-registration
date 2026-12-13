@@ -210,6 +210,71 @@ func TestCircuitRowsDoNotPolluteExistingListings(t *testing.T) {
 	assert.Equal(t, circuit.ID, got.ID)
 }
 
+func TestListTeamEventResults(t *testing.T) {
+	ctx := context.Background()
+	resetTable(ctx)
+
+	circuit := testCircuit("Standings Circuit", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, db.CreateCircuit(ctx, circuit))
+
+	eventID := uuid.New()
+	placedTeamID := uuid.New()
+	unplacedTeamID := uuid.New()
+	rows := []circuits.TeamEventResult{
+		{
+			CircuitID:      circuit.ID,
+			EventID:        eventID,
+			TeamID:         placedTeamID,
+			FrozenTeamName: "Placed Archers",
+			Placement:      ptrInt(2),
+			Points:         80,
+			PointsSource:   circuits.PointsSourceDefault,
+		},
+		{
+			CircuitID:      circuit.ID,
+			EventID:        eventID,
+			TeamID:         unplacedTeamID,
+			FrozenTeamName: "Unplaced Archers",
+			Placement:      nil,
+			Points:         0,
+			PointsSource:   circuits.PointsSourceOverride,
+		},
+	}
+	for _, row := range rows {
+		item, err := attributevalue.MarshalMap(newTeamEventResultDynamo(row))
+		require.NoError(t, err)
+		_, err = dynamoClient.PutItem(ctx, &dynamodb.PutItemInput{
+			TableName: aws.String(tableName),
+			Item:      item,
+		})
+		require.NoError(t, err)
+	}
+
+	results, err := db.ListTeamEventResults(ctx, circuit.ID)
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+
+	byTeam := make(map[uuid.UUID]circuits.TeamEventResult, len(results))
+	for _, result := range results {
+		byTeam[result.TeamID] = result
+	}
+
+	placed, ok := byTeam[placedTeamID]
+	require.True(t, ok)
+	assert.Equal(t, "Placed Archers", placed.FrozenTeamName)
+	require.NotNil(t, placed.Placement)
+	assert.Equal(t, 2, *placed.Placement)
+	assert.Equal(t, 80, placed.Points)
+	assert.Equal(t, circuits.PointsSourceDefault, placed.PointsSource)
+
+	unplaced, ok := byTeam[unplacedTeamID]
+	require.True(t, ok)
+	assert.Equal(t, "Unplaced Archers", unplaced.FrozenTeamName)
+	assert.Nil(t, unplaced.Placement)
+	assert.Equal(t, 0, unplaced.Points)
+	assert.Equal(t, circuits.PointsSourceOverride, unplaced.PointsSource)
+}
+
 func queryIndex(t *testing.T, ctx context.Context, indexName, partitionKey string) []map[string]types.AttributeValue {
 	t.Helper()
 	expr, err := expression.NewBuilder().

@@ -320,3 +320,49 @@ func (d *DB) UpdateCircuit(ctx context.Context, circuit circuits.Circuit, expect
 	}
 	return circuit, nil
 }
+
+// ListTeamEventResults returns every team-event-result row in a circuit
+// partition. The circuit master shares the partition but carries no TeamID,
+// which is what distinguishes it from a result row.
+func (d *DB) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	expr, err := expression.NewBuilder().
+		WithKeyCondition(expression.Key("PK").Equal(expression.Value(circuitPK(circuitID)))).
+		WithFilter(expression.Name("TeamID").AttributeExists()).
+		Build()
+	if err != nil {
+		return nil, circuits.NewFailedToFetchError("Failed to build team event results query", err)
+	}
+
+	result, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
+		TableName:                 aws.String(d.tableName),
+		ConsistentRead:            aws.Bool(true),
+		KeyConditionExpression:    expr.KeyCondition(),
+		FilterExpression:          expr.Filter(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, circuits.NewTimeoutError("ListTeamEventResults timed out")
+		}
+		return nil, circuits.NewFailedToFetchError(fmt.Sprintf("Failed to fetch team event results for circuit with ID %q", circuitID), err)
+	}
+
+	var items []teamEventResultDynamo
+	if err := attributevalue.UnmarshalListOfMaps(result.Items, &items); err != nil {
+		return nil, circuits.NewFailedToFetchError("Failed to parse team event results from DB", err)
+	}
+
+	results := make([]circuits.TeamEventResult, 0, len(items))
+	for _, item := range items {
+		teamEventResult, err := teamEventResultFromDynamo(item)
+		if err != nil {
+			return nil, circuits.NewFailedToFetchError("Failed to parse team event results from DB", err)
+		}
+		results = append(results, teamEventResult)
+	}
+	return results, nil
+}
