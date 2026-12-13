@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
@@ -26,7 +27,7 @@ type mockRepository struct {
 	GetTeamFunc                    func(ctx context.Context, id uuid.UUID) (teams.Team, error)
 	ReplaceBracketFunc             func(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
 	GetBracketSnapshotFunc         func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
-	FinalizeEventFunc              func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error
+	FinalizeEventFunc              func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error
 	GetFinalStandingsFunc          func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
 	ListEventsForCircuitFunc       func(ctx context.Context, circuitID uuid.UUID) ([]Event, error)
 }
@@ -93,9 +94,9 @@ func (m *mockRepository) GetTeam(ctx context.Context, id uuid.UUID) (teams.Team,
 	return teams.Team{}, teams.NewTeamDoesNotExistError("team not found", nil)
 }
 
-func (m *mockRepository) FinalizeEvent(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error {
+func (m *mockRepository) FinalizeEvent(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 	if m.FinalizeEventFunc != nil {
-		return m.FinalizeEventFunc(ctx, event, expectedVersion, expectedPhase, standings)
+		return m.FinalizeEventFunc(ctx, event, expectedVersion, expectedPhase, standings, results)
 	}
 	return nil
 }
@@ -188,7 +189,7 @@ func TestUpdateEvent(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.NoError(t, err)
 		assert.Equal(t, eventID, result.ID)
@@ -209,7 +210,7 @@ func TestUpdateEvent(t *testing.T) {
 
 		updatedEventData := Event{Name: "Test Event"}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.Error(t, err)
 		assert.Equal(t, Event{}, result)
@@ -227,7 +228,7 @@ func TestUpdateEvent(t *testing.T) {
 
 		updatedEventData := Event{Name: "Test Event"}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.Error(t, err)
 		assert.Equal(t, Event{}, result)
@@ -252,7 +253,7 @@ func TestUpdateEvent(t *testing.T) {
 
 		updatedEventData := Event{Name: "Updated Event"}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.Error(t, err)
 		assert.Equal(t, Event{}, result)
@@ -279,7 +280,7 @@ func TestUpdateEvent(t *testing.T) {
 
 		updatedEventData := Event{Name: "Updated Event"}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.NoError(t, err)
 		assert.Equal(t, 43, result.Version)
@@ -314,7 +315,7 @@ func TestUpdateEvent(t *testing.T) {
 			NumTotalPlayers:    999, // These should be ignored
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.NoError(t, err)
 		// Verify the result has existing stats, not the new ones
@@ -348,13 +349,13 @@ func TestUpdateEvent(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "Updated Event", PlayoffFieldSize: &fieldSize})
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "Updated Event", PlayoffFieldSize: &fieldSize})
 		assert.NoError(t, err)
 		assert.Equal(t, EventPhasePlayoffs, result.Phase)
 		assert.Equal(t, EventPhasePlayoffs, capturedEvent.Phase)
 
 		other := 4
-		_, err = UpdateEvent(context.Background(), repo, eventID, Event{Name: "Updated Event", PlayoffFieldSize: &other})
+		_, err = UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "Updated Event", PlayoffFieldSize: &other})
 		assert.Error(t, err)
 		var eventErr *Error
 		assert.ErrorAs(t, err, &eventErr)
@@ -383,7 +384,7 @@ func TestUpdateEvent(t *testing.T) {
 
 		// A PATCH body can never set or clear the champion.
 		other := uuid.New()
-		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "Updated Event", ChampionTeamID: &other})
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "Updated Event", ChampionTeamID: &other})
 
 		assert.NoError(t, err)
 		if assert.NotNil(t, result.ChampionTeamID) {
@@ -416,7 +417,7 @@ func TestUpdateEventMedia(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, update)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, update)
 		assert.NoError(t, err)
 		assert.Equal(t, captured.Media, result.Media)
 
@@ -495,7 +496,7 @@ func TestUpdateEventTimeZone(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.NoError(t, err)
 		assert.Equal(t, eventID, result.ID)
@@ -526,7 +527,7 @@ func TestUpdateEventTimeZone(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.NoError(t, err)
 		assert.Nil(t, result.TimeZone)
@@ -557,7 +558,7 @@ func TestUpdateEventTimeZone(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, updatedEventData)
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, updatedEventData)
 
 		assert.NoError(t, err)
 		assert.Equal(t, "Asia/Tokyo", result.TimeZone.String())

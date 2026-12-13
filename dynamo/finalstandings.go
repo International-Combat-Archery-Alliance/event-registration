@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -17,6 +20,10 @@ import (
 )
 
 const finalStandingsSK = "FINAL_STANDINGS"
+
+// maxFinalizeActions leaves headroom under DynamoDB's 100-action transaction
+// limit for the event row and the standings snapshot.
+const maxFinalizeActions = 90
 
 type finalStandingsDynamo struct {
 	PK      string
@@ -132,17 +139,40 @@ func (d *DB) GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.Fi
 	return standings, true, nil
 }
 
-// FinalizeEvent writes the FINALIZED event row and the official snapshot in
-// one transaction. The event condition is the finalize CAS: its Version must
-// still be expectedVersion and its Phase must be the phase the snapshot was
-// built from. A concurrent result, generation begin/commit, or bracket commit
-// changes one of those and rolls the whole finalize back.
-func (d *DB) FinalizeEvent(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
+// distinctResultCircuitIDs returns the sorted unique circuit IDs among the
+// results, for diagnostics that name every circuit a refused finalize involved.
+func distinctResultCircuitIDs(results []circuits.TeamEventResult) []string {
+	seen := make(map[uuid.UUID]struct{}, len(results))
+	ids := make([]string, 0, len(results))
+	for _, result := range results {
+		if _, ok := seen[result.CircuitID]; ok {
+			continue
+		}
+		seen[result.CircuitID] = struct{}{}
+		ids = append(ids, result.CircuitID.String())
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// FinalizeEvent writes the FINALIZED event row, the official snapshot, and the
+// circuit team event results in one transaction. The event condition is the
+// finalize CAS: its Version must still be expectedVersion and its Phase must be
+// the phase the snapshot was built from. A concurrent result, generation
+// begin/commit, or bracket commit changes one of those and rolls the whole
+// finalize back.
+func (d *DB) FinalizeEvent(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
 	if err := events.ValidateFinalizeCommit(event, expectedVersion, expectedPhase, standings); err != nil {
 		return err
+	}
+	if 2+len(results) > maxFinalizeActions {
+		return events.NewFinalizePreconditionError(fmt.Sprintf(
+			"Cannot finalize: %d team event result(s) across circuit(s) %s exceed the %d-action transaction budget",
+			len(results), strings.Join(distinctResultCircuitIDs(results), ", "), maxFinalizeActions,
+		), nil)
 	}
 
 	item, err := attributevalue.MarshalMap(newEventDynamo(event))
@@ -161,27 +191,41 @@ func (d *DB) FinalizeEvent(ctx context.Context, event events.Event, expectedVers
 		expression.Name("PK").AttributeNotExists(),
 	))
 
-	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
-		TransactItems: []types.TransactWriteItem{
-			{
-				Put: &types.Put{
-					TableName:                 aws.String(d.tableName),
-					Item:                      item,
-					ConditionExpression:       condition.Condition(),
-					ExpressionAttributeNames:  condition.Names(),
-					ExpressionAttributeValues: condition.Values(),
-				},
-			},
-			{
-				Put: &types.Put{
-					TableName:                 aws.String(d.tableName),
-					Item:                      snapshotItem,
-					ConditionExpression:       snapshotCondition.Condition(),
-					ExpressionAttributeNames:  snapshotCondition.Names(),
-					ExpressionAttributeValues: snapshotCondition.Values(),
-				},
+	transactItems := []types.TransactWriteItem{
+		{
+			Put: &types.Put{
+				TableName:                 aws.String(d.tableName),
+				Item:                      item,
+				ConditionExpression:       condition.Condition(),
+				ExpressionAttributeNames:  condition.Names(),
+				ExpressionAttributeValues: condition.Values(),
 			},
 		},
+		{
+			Put: &types.Put{
+				TableName:                 aws.String(d.tableName),
+				Item:                      snapshotItem,
+				ConditionExpression:       snapshotCondition.Condition(),
+				ExpressionAttributeNames:  snapshotCondition.Names(),
+				ExpressionAttributeValues: snapshotCondition.Values(),
+			},
+		},
+	}
+	for _, result := range results {
+		resultItem, err := attributevalue.MarshalMap(newTeamEventResultDynamo(result))
+		if err != nil {
+			return events.NewFailedToTranslateToDBModelError("Failed to convert team event result to DynamoDB", err)
+		}
+		transactItems = append(transactItems, types.TransactWriteItem{
+			Put: &types.Put{
+				TableName: aws.String(d.tableName),
+				Item:      resultItem,
+			},
+		})
+	}
+
+	_, err = d.dynamoClient.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: transactItems,
 	})
 	if err != nil {
 		var canceled *types.TransactionCanceledException

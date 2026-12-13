@@ -208,7 +208,7 @@ func (a *API) PatchEventsV1Id(ctx context.Context, request PatchEventsV1IdReques
 			Message: "Invalid event body",
 		}, nil
 	}
-	updatedEvent, err := events.UpdateEvent(ctx, a.db, request.Id, event)
+	updatedEvent, err := events.UpdateEvent(ctx, a.db, a.db, request.Id, event)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())

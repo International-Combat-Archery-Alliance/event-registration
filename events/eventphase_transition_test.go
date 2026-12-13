@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
 	"github.com/google/uuid"
@@ -26,7 +27,7 @@ func TestUpdateEventPhase(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E"})
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E"})
 		assert.NoError(t, err)
 		assert.Equal(t, EventPhaseQualifying, result.Phase)
 	})
@@ -43,7 +44,7 @@ func TestUpdateEventPhase(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E"})
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E"})
 		assert.NoError(t, err)
 		assert.Equal(t, EventPhaseSetup, result.Phase)
 	})
@@ -59,7 +60,7 @@ func TestUpdateEventPhase(t *testing.T) {
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E", Phase: EventPhaseQualifying})
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E", Phase: EventPhaseQualifying})
 		assert.NoError(t, err)
 		assert.Equal(t, EventPhaseQualifying, result.Phase)
 	})
@@ -87,7 +88,7 @@ func TestUpdateEventPhase(t *testing.T) {
 					}
 					return *bracket, true, nil
 				},
-				FinalizeEventFunc: func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error {
+				FinalizeEventFunc: func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 					assert.Equal(t, EventPhaseFinalized, event.Phase)
 					assert.Equal(t, 1, expectedVersion)
 					assert.Equal(t, from, expectedPhase)
@@ -96,7 +97,7 @@ func TestUpdateEventPhase(t *testing.T) {
 				},
 			}
 
-			result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E", Phase: EventPhaseFinalized})
+			result, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E", Phase: EventPhaseFinalized})
 			require.NoError(t, err)
 			assert.Equal(t, EventPhaseFinalized, result.Phase)
 			require.Len(t, finalized.Entries, 3)
@@ -117,7 +118,7 @@ func TestUpdateEventPhase(t *testing.T) {
 			},
 		}
 
-		_, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E", Phase: EventPhasePlayoffs})
+		_, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E", Phase: EventPhasePlayoffs})
 		assert.Error(t, err)
 		var eventErr *Error
 		assert.ErrorAs(t, err, &eventErr)
@@ -173,7 +174,7 @@ func TestUpdateEventPhase(t *testing.T) {
 					},
 				}
 
-				_, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E", Phase: EventPhaseFinalized})
+				_, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E", Phase: EventPhaseFinalized})
 				assert.Error(t, err)
 				var eventErr *Error
 				assert.ErrorAs(t, err, &eventErr)
@@ -202,13 +203,13 @@ func TestUpdateEventPhase(t *testing.T) {
 			GetBracketSnapshotFunc: func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error) {
 				return *bracket, true, nil
 			},
-			FinalizeEventFunc: func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error {
+			FinalizeEventFunc: func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 				finalized = standings
 				return nil
 			},
 		}
 
-		result, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E", Phase: EventPhaseFinalized})
+		result, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E", Phase: EventPhaseFinalized})
 		require.NoError(t, err)
 		assert.Equal(t, EventPhaseFinalized, result.Phase)
 		require.Len(t, finalized.Entries, 3)
@@ -226,13 +227,13 @@ func TestUpdateEventPhase(t *testing.T) {
 			ListParticipationsForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]teams.Participation, error) {
 				return nil, nil
 			},
-			FinalizeEventFunc: func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error {
+			FinalizeEventFunc: func(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 				t.Fatal("FinalizeEvent must not run without a bracket snapshot")
 				return nil
 			},
 		}
 
-		_, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E", Phase: EventPhaseFinalized})
+		_, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E", Phase: EventPhaseFinalized})
 		require.Error(t, err)
 		var eventErr *Error
 		require.ErrorAs(t, err, &eventErr)
@@ -257,7 +258,7 @@ func TestUpdateEventPhase(t *testing.T) {
 				},
 			}
 
-			_, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E", Phase: tc.to})
+			_, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E", Phase: tc.to})
 			assert.Error(t, err)
 			var eventErr *Error
 			assert.ErrorAs(t, err, &eventErr)
@@ -272,7 +273,7 @@ func TestUpdateEventPhase(t *testing.T) {
 			},
 		}
 
-		_, err := UpdateEvent(context.Background(), repo, eventID, Event{Name: "E", Phase: EventPhase("BOGUS")})
+		_, err := UpdateEvent(context.Background(), repo, nil, eventID, Event{Name: "E", Phase: EventPhase("BOGUS")})
 		assert.Error(t, err)
 		var eventErr *Error
 		assert.ErrorAs(t, err, &eventErr)

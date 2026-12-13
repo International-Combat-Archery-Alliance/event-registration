@@ -429,7 +429,7 @@ func TestUpdateEvent(t *testing.T) {
 		// active revision and high-water mark forward while dropping pending.
 		body := event
 		body.Name = "Renamed Event"
-		updated, err := events.UpdateEvent(ctx, db, event.ID, body)
+		updated, err := events.UpdateEvent(ctx, db, db, event.ID, body)
 		require.NoError(t, err)
 		assert.Equal(t, committed.Version+2, updated.Version)
 		assert.Equal(t, committed.ActiveQualifyingRevision, updated.ActiveQualifyingRevision)

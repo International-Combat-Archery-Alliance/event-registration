@@ -40,7 +40,7 @@ func finalizeEventRow(t *testing.T, ctx context.Context, eventID uuid.UUID, expe
 	updated := event
 	updated.Phase = events.EventPhaseFinalized
 	updated.Version = event.Version + 1
-	require.NoError(t, db.FinalizeEvent(ctx, updated, event.Version, expected, standings))
+	require.NoError(t, db.FinalizeEvent(ctx, updated, event.Version, expected, standings, nil))
 	return updated
 }
 
@@ -89,7 +89,7 @@ func TestFinalizeEventStaleVersionLeavesNoSnapshot(t *testing.T) {
 	finalizedFromStale := stale
 	finalizedFromStale.Phase = events.EventPhaseFinalized
 	finalizedFromStale.Version = stale.Version + 1
-	err = db.FinalizeEvent(ctx, finalizedFromStale, stale.Version, events.EventPhaseQualifying, finalStandingsFixture(eventID, uuid.New()))
+	err = db.FinalizeEvent(ctx, finalizedFromStale, stale.Version, events.EventPhaseQualifying, finalStandingsFixture(eventID, uuid.New()), nil)
 	require.Error(t, err)
 	var eventErr *events.Error
 	require.ErrorAs(t, err, &eventErr)
@@ -117,7 +117,7 @@ func TestFinalizeEventRejectsWrongExpectedPhase(t *testing.T) {
 	updated := event
 	updated.Phase = events.EventPhaseFinalized
 	updated.Version = event.Version + 1
-	err = db.FinalizeEvent(ctx, updated, event.Version, events.EventPhasePlayoffs, finalStandingsFixture(eventID, uuid.New()))
+	err = db.FinalizeEvent(ctx, updated, event.Version, events.EventPhasePlayoffs, finalStandingsFixture(eventID, uuid.New()), nil)
 	require.Error(t, err)
 
 	after, err := db.GetEvent(ctx, eventID)
@@ -249,7 +249,7 @@ func TestFinalizedSnapshotSurvivesTeamRename(t *testing.T) {
 	require.NoError(t, err)
 	body := event
 	body.Phase = events.EventPhaseFinalized
-	_, err = events.UpdateEvent(ctx, db, eventID, body)
+	_, err = events.UpdateEvent(ctx, db, db, eventID, body)
 	require.NoError(t, err)
 
 	frozen, ok, err := db.GetFinalStandings(ctx, eventID)
@@ -306,7 +306,7 @@ func TestStrictNameFailureLeavesEventUnfinalized(t *testing.T) {
 	require.NoError(t, err)
 	body := event
 	body.Phase = events.EventPhaseFinalized
-	_, err = events.UpdateEvent(ctx, db, eventID, body)
+	_, err = events.UpdateEvent(ctx, db, db, eventID, body)
 	require.Error(t, err)
 
 	after, err := db.GetEvent(ctx, eventID)
@@ -355,7 +355,7 @@ func TestFinalizedBodyUpdateKeepsSnapshot(t *testing.T) {
 	body := event
 	body.Name = "Renamed After Finalize"
 	body.Phase = ""
-	updated, err := events.UpdateEvent(ctx, db, eventID, body)
+	updated, err := events.UpdateEvent(ctx, db, db, eventID, body)
 	require.NoError(t, err)
 	assert.Equal(t, events.EventPhaseFinalized, updated.Phase)
 	assert.Equal(t, event.Version+1, updated.Version)
@@ -439,7 +439,7 @@ func TestFinalizedPlayoffRecordSurvivesLiveInputChanges(t *testing.T) {
 	require.NoError(t, err)
 	body := event
 	body.Phase = events.EventPhaseFinalized
-	_, err = events.UpdateEvent(ctx, db, eventID, body)
+	_, err = events.UpdateEvent(ctx, db, db, eventID, body)
 	require.NoError(t, err)
 
 	frozen, ok, err := db.GetFinalStandings(ctx, eventID)
@@ -557,7 +557,7 @@ func TestFinalizeRaceWithQualifyingResult(t *testing.T) {
 	finalized.Phase = events.EventPhaseFinalized
 	finalized.Version = stale.Version + 1
 	standings := games.FinalStandings{EventID: eventID, Entries: []games.FinalTeamStanding{}}
-	err = db.FinalizeEvent(ctx, finalized, stale.Version, events.EventPhaseQualifying, standings)
+	err = db.FinalizeEvent(ctx, finalized, stale.Version, events.EventPhaseQualifying, standings, nil)
 	require.Error(t, err)
 	var eventErr *events.Error
 	require.ErrorAs(t, err, &eventErr)
@@ -607,7 +607,7 @@ func TestFinalizeRaceWithPlayoffResult(t *testing.T) {
 	finalized.Phase = events.EventPhaseFinalized
 	finalized.Version = stale.Version + 1
 	standings := games.FinalStandings{EventID: eventID, Entries: []games.FinalTeamStanding{}}
-	err = db.FinalizeEvent(ctx, finalized, stale.Version, events.EventPhasePlayoffs, standings)
+	err = db.FinalizeEvent(ctx, finalized, stale.Version, events.EventPhasePlayoffs, standings, nil)
 	require.Error(t, err)
 	var eventErr *events.Error
 	require.ErrorAs(t, err, &eventErr)

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
@@ -297,7 +298,7 @@ func TestFinalizeStrictNameFailureWritesNothing(t *testing.T) {
 		GetTeamFunc: func(ctx context.Context, id uuid.UUID) (teams.Team, error) {
 			return teams.Team{}, teams.NewTeamDoesNotExistError("missing", nil)
 		},
-		FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
+		FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 			t.Fatal("finalize must not run without competitive names")
 			return nil
 		},
@@ -338,7 +339,7 @@ func TestFinalizeErrorMappingIncludesMissingBracketSnapshot(t *testing.T) {
 		GetBracketSnapshotFunc: func(ctx context.Context, id uuid.UUID) (games.BracketSnapshot, bool, error) {
 			return games.BracketSnapshot{}, false, nil
 		},
-		FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
+		FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 			t.Fatal("missing bracket snapshot must refuse finalize")
 			return nil
 		},

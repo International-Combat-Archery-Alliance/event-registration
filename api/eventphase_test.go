@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/Rhymond/go-money"
@@ -338,7 +339,7 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 					{EventID: eventID, GameNo: 4, Status: games.GameStatusCancelled},
 				}, nil
 			},
-			FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
+			FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 				updated = true
 				assert.Equal(t, events.EventPhaseFinalized, event.Phase)
 				assert.Equal(t, 1, expectedVersion)
@@ -403,7 +404,7 @@ func TestPatchEventsFinalizePrecondition(t *testing.T) {
 				ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 					return tc.games, nil
 				},
-				FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
+				FinalizeEventFunc: func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 					updated = true
 					return nil
 				},
