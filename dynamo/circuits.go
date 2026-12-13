@@ -50,7 +50,7 @@ type membershipDynamo struct {
 	PointsOverride map[string]int `dynamodbav:",omitempty"`
 }
 
-type contributionDynamo struct {
+type teamEventResultDynamo struct {
 	PK             string
 	SK             string
 	GSI1PK         string
@@ -78,7 +78,7 @@ func membershipSK(eventID uuid.UUID) string {
 	return fmt.Sprintf("%s#%s", eventEntityName, eventID)
 }
 
-func contributionSK(eventID, teamID uuid.UUID) string {
+func teamEventResultSK(eventID, teamID uuid.UUID) string {
 	return fmt.Sprintf("%s#%s#%s#%s", eventEntityName, eventID, teamEntityName, teamID)
 }
 
@@ -86,7 +86,7 @@ func membershipGSI1SK(circuitID uuid.UUID) string {
 	return fmt.Sprintf("%s#%s", circuitEntityName, circuitID)
 }
 
-func contributionGSI1SK(circuitID, eventID uuid.UUID) string {
+func teamEventResultGSI1SK(circuitID, eventID uuid.UUID) string {
 	return fmt.Sprintf("%s#%s#%s#%s", circuitEntityName, circuitID, eventEntityName, eventID)
 }
 
@@ -171,12 +171,12 @@ func membershipFromDynamo(item membershipDynamo) (circuits.MemberEvent, error) {
 	}, nil
 }
 
-func newContributionDynamo(contribution circuits.Contribution) contributionDynamo {
-	return contributionDynamo{
+func newTeamEventResultDynamo(contribution circuits.TeamEventResult) teamEventResultDynamo {
+	return teamEventResultDynamo{
 		PK:             circuitPK(contribution.CircuitID),
-		SK:             contributionSK(contribution.EventID, contribution.TeamID),
+		SK:             teamEventResultSK(contribution.EventID, contribution.TeamID),
 		GSI1PK:         teamPK(contribution.TeamID),
-		GSI1SK:         contributionGSI1SK(contribution.CircuitID, contribution.EventID),
+		GSI1SK:         teamEventResultGSI1SK(contribution.CircuitID, contribution.EventID),
 		CircuitID:      contribution.CircuitID.String(),
 		EventID:        contribution.EventID.String(),
 		TeamID:         contribution.TeamID.String(),
@@ -187,20 +187,20 @@ func newContributionDynamo(contribution circuits.Contribution) contributionDynam
 	}
 }
 
-func contributionFromDynamo(item contributionDynamo) (circuits.Contribution, error) {
+func teamEventResultFromDynamo(item teamEventResultDynamo) (circuits.TeamEventResult, error) {
 	circuitID, err := uuid.Parse(item.CircuitID)
 	if err != nil {
-		return circuits.Contribution{}, err
+		return circuits.TeamEventResult{}, err
 	}
 	eventID, err := uuid.Parse(item.EventID)
 	if err != nil {
-		return circuits.Contribution{}, err
+		return circuits.TeamEventResult{}, err
 	}
 	teamID, err := uuid.Parse(item.TeamID)
 	if err != nil {
-		return circuits.Contribution{}, err
+		return circuits.TeamEventResult{}, err
 	}
-	return circuits.Contribution{
+	return circuits.TeamEventResult{
 		CircuitID:      circuitID,
 		EventID:        eventID,
 		TeamID:         teamID,
@@ -390,6 +390,98 @@ func (d *DB) ListCircuits(ctx context.Context) ([]circuits.Circuit, error) {
 			return nil, circuits.NewFailedToFetchError("Failed to parse circuit from DB", err)
 		}
 		result = append(result, circuit)
+	}
+	return result, nil
+}
+
+// ListMemberCircuitsForEvent returns every circuit that lists this event as a
+// member, with its scoring config. The reverse-membership GSI indexes
+// memberships by event, so one strongly-consistent query finds them all, and a
+// single BatchGetItem loads each circuit master's points table. Strong
+// consistency matters because finalize derives contribution rows from this, so
+// it must see every committed membership.
+func (d *DB) ListMemberCircuitsForEvent(ctx context.Context, eventID uuid.UUID) ([]circuits.EventMembership, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	keyCond := expression.Key("GSI1PK").Equal(expression.Value(membershipSK(eventID)))
+	expr, err := expression.NewBuilder().WithKeyCondition(keyCond).Build()
+	if err != nil {
+		return nil, circuits.NewFailedToFetchError("Failed to build member circuit query", err)
+	}
+
+	out, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
+		IndexName:                 aws.String(gsi1),
+		TableName:                 aws.String(d.tableName),
+		ConsistentRead:            aws.Bool(true),
+		KeyConditionExpression:    expr.KeyCondition(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, circuits.NewTimeoutError("ListMemberCircuitsForEvent timed out")
+		}
+		return nil, circuits.NewFailedToFetchError(fmt.Sprintf("Failed to fetch member circuits for event %q", eventID), err)
+	}
+
+	var memberships []membershipDynamo
+	if err := attributevalue.UnmarshalListOfMaps(out.Items, &memberships); err != nil {
+		return nil, circuits.NewFailedToFetchError("Failed to parse member circuits from DB", err)
+	}
+	if len(memberships) == 0 {
+		return nil, nil
+	}
+
+	keys := make([]map[string]types.AttributeValue, 0, len(memberships))
+	for _, m := range memberships {
+		circuitID, err := uuid.Parse(m.CircuitID)
+		if err != nil {
+			return nil, circuits.NewFailedToFetchError("Failed to parse member circuit id", err)
+		}
+		keys = append(keys, circuitKey(circuitID))
+	}
+
+	batchOut, err := d.dynamoClient.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
+		RequestItems: map[string]types.KeysAndAttributes{
+			d.tableName: {Keys: keys},
+		},
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, circuits.NewTimeoutError("ListMemberCircuitsForEvent timed out")
+		}
+		return nil, circuits.NewFailedToFetchError("Failed to fetch member circuit masters", err)
+	}
+
+	pointsByCircuit := make(map[string]circuits.PointsPerPosition, len(memberships))
+	for _, item := range batchOut.Responses[d.tableName] {
+		var master circuitDynamo
+		if err := attributevalue.UnmarshalMap(item, &master); err != nil {
+			return nil, circuits.NewFailedToFetchError("Failed to parse circuit master from DB", err)
+		}
+		circuit, err := circuitFromCircuitDynamo(master)
+		if err != nil {
+			return nil, circuits.NewFailedToFetchError("Failed to parse circuit master from DB", err)
+		}
+		pointsByCircuit[master.ID] = circuit.DefaultPoints
+	}
+
+	result := make([]circuits.EventMembership, 0, len(memberships))
+	for _, m := range memberships {
+		circuitID, err := uuid.Parse(m.CircuitID)
+		if err != nil {
+			return nil, circuits.NewFailedToFetchError("Failed to parse member circuit id", err)
+		}
+		member, err := membershipFromDynamo(m)
+		if err != nil {
+			return nil, circuits.NewFailedToFetchError("Failed to parse member circuit from DB", err)
+		}
+		result = append(result, circuits.EventMembership{
+			CircuitID:      circuitID,
+			DefaultPoints:  pointsByCircuit[m.CircuitID],
+			PointsOverride: member.PointsOverride,
+		})
 	}
 	return result, nil
 }

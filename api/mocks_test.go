@@ -184,6 +184,7 @@ type mockDB struct {
 	AddMemberEventFunc                       func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member circuits.MemberEvent) (circuits.Circuit, error)
 	UpdateMemberEventFunc                    func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member circuits.MemberEvent) (circuits.Circuit, error)
 	RemoveMemberEventFunc                    func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, eventID uuid.UUID) (circuits.Circuit, error)
+	ListMemberCircuitsForEventFunc           func(ctx context.Context, eventID uuid.UUID) ([]circuits.EventMembership, error)
 }
 
 func (m *mockDB) DeleteExpiredRegistration(ctx context.Context, registration registration.Registration, intent registration.RegistrationIntent, event events.Event) error {
@@ -460,4 +461,11 @@ func (m *mockDB) RemoveMemberEvent(ctx context.Context, circuitID uuid.UUID, exp
 		return m.RemoveMemberEventFunc(ctx, circuitID, expectedVersion, eventID)
 	}
 	return circuits.Circuit{}, nil
+}
+
+func (m *mockDB) ListMemberCircuitsForEvent(ctx context.Context, eventID uuid.UUID) ([]circuits.EventMembership, error) {
+	if m.ListMemberCircuitsForEventFunc != nil {
+		return m.ListMemberCircuitsForEventFunc(ctx, eventID)
+	}
+	return nil, nil
 }

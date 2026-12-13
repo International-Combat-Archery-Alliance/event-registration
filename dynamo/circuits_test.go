@@ -231,7 +231,7 @@ func TestCircuitRowsDoNotPolluteExistingListings(t *testing.T) {
 	_, err := db.AddMemberEvent(ctx, circuit.ID, circuit.Version, circuits.MemberEvent{EventID: eventID})
 	require.NoError(t, err)
 
-	contribution := circuits.Contribution{
+	contribution := circuits.TeamEventResult{
 		CircuitID:      circuit.ID,
 		EventID:        eventID,
 		TeamID:         teamID,
@@ -240,7 +240,7 @@ func TestCircuitRowsDoNotPolluteExistingListings(t *testing.T) {
 		Points:         100,
 		PointsSource:   circuits.PointsSourceDefault,
 	}
-	contributionItem, err := attributevalue.MarshalMap(newContributionDynamo(contribution))
+	contributionItem, err := attributevalue.MarshalMap(newTeamEventResultDynamo(contribution))
 	require.NoError(t, err)
 	_, err = dynamoClient.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: aws.String(tableName),
@@ -267,7 +267,7 @@ func TestCircuitRowsDoNotPolluteExistingListings(t *testing.T) {
 	// The only row indexed under the team is its contribution row.
 	contributionRows := queryGSI1(t, ctx, teamPK(teamID))
 	require.Len(t, contributionRows, 1)
-	var stored contributionDynamo
+	var stored teamEventResultDynamo
 	require.NoError(t, attributevalue.UnmarshalMap(contributionRows[0], &stored))
 	assert.Equal(t, "Alpha Archers", stored.FrozenTeamName)
 	assert.Equal(t, 100, stored.Points)

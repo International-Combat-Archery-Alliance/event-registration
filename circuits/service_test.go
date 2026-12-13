@@ -10,13 +10,14 @@ import (
 )
 
 type mockRepository struct {
-	createCircuitFunc     func(ctx context.Context, circuit Circuit) error
-	getCircuitFunc        func(ctx context.Context, id uuid.UUID) (Circuit, error)
-	listCircuitsFunc      func(ctx context.Context) ([]Circuit, error)
-	updateCircuitFunc     func(ctx context.Context, circuit Circuit, expectedVersion int) (Circuit, error)
-	addMemberEventFunc    func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member MemberEvent) (Circuit, error)
-	updateMemberEventFunc func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member MemberEvent) (Circuit, error)
-	removeMemberEventFunc func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, eventID uuid.UUID) (Circuit, error)
+	createCircuitFunc              func(ctx context.Context, circuit Circuit) error
+	getCircuitFunc                 func(ctx context.Context, id uuid.UUID) (Circuit, error)
+	listCircuitsFunc               func(ctx context.Context) ([]Circuit, error)
+	updateCircuitFunc              func(ctx context.Context, circuit Circuit, expectedVersion int) (Circuit, error)
+	addMemberEventFunc             func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member MemberEvent) (Circuit, error)
+	updateMemberEventFunc          func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member MemberEvent) (Circuit, error)
+	removeMemberEventFunc          func(ctx context.Context, circuitID uuid.UUID, expectedVersion int, eventID uuid.UUID) (Circuit, error)
+	listMemberCircuitsForEventFunc func(ctx context.Context, eventID uuid.UUID) ([]EventMembership, error)
 }
 
 func (m *mockRepository) CreateCircuit(ctx context.Context, circuit Circuit) error {
@@ -45,6 +46,13 @@ func (m *mockRepository) UpdateMemberEvent(ctx context.Context, circuitID uuid.U
 
 func (m *mockRepository) RemoveMemberEvent(ctx context.Context, circuitID uuid.UUID, expectedVersion int, eventID uuid.UUID) (Circuit, error) {
 	return m.removeMemberEventFunc(ctx, circuitID, expectedVersion, eventID)
+}
+
+func (m *mockRepository) ListMemberCircuitsForEvent(ctx context.Context, eventID uuid.UUID) ([]EventMembership, error) {
+	if m.listMemberCircuitsForEventFunc != nil {
+		return m.listMemberCircuitsForEventFunc(ctx, eventID)
+	}
+	return nil, nil
 }
 
 func TestCreateCircuit(t *testing.T) {
@@ -195,6 +203,26 @@ func TestMembershipService(t *testing.T) {
 		var circuitErr *Error
 		require.ErrorAs(t, err, &circuitErr)
 		assert.Equal(t, REASON_MEMBER_EVENT_ALREADY_EXISTS, circuitErr.Reason)
+	})
+
+	t.Run("add rejects an event already in another circuit", func(t *testing.T) {
+		otherCircuitID := uuid.New()
+		eventID := uuid.New()
+		repo := &mockRepository{
+			getCircuitFunc: func(_ context.Context, _ uuid.UUID) (Circuit, error) {
+				return existing, nil
+			},
+			listMemberCircuitsForEventFunc: func(_ context.Context, _ uuid.UUID) ([]EventMembership, error) {
+				return []EventMembership{{CircuitID: otherCircuitID}}, nil
+			},
+		}
+
+		_, err := AddMemberEvent(context.Background(), repo, circuitID, eventID, nil)
+		require.Error(t, err)
+		var circuitErr *Error
+		require.ErrorAs(t, err, &circuitErr)
+		assert.Equal(t, REASON_EVENT_ALREADY_IN_CIRCUIT, circuitErr.Reason)
+		assert.Contains(t, circuitErr.Message, otherCircuitID.String())
 	})
 
 	t.Run("update applies order index and override", func(t *testing.T) {

@@ -62,9 +62,9 @@ type Circuit struct {
 	Members       []MemberEvent
 }
 
-// Contribution is the frozen points a team earned from one event in a
+// TeamEventResult is the frozen points a team earned from one event in a
 // circuit.
-type Contribution struct {
+type TeamEventResult struct {
 	CircuitID      uuid.UUID
 	EventID        uuid.UUID
 	TeamID         uuid.UUID
@@ -73,6 +73,13 @@ type Contribution struct {
 	Placement    *int
 	Points       int
 	PointsSource PointsSource
+}
+
+// EventMembership is one circuit's scoring config for a single member event.
+type EventMembership struct {
+	CircuitID      uuid.UUID
+	DefaultPoints  PointsPerPosition
+	PointsOverride *PointsPerPosition
 }
 
 // ValidatePointsPerPosition accepts a placement-to-points table whose keys are
@@ -105,12 +112,12 @@ func (c Circuit) Validate() error {
 		return err
 	}
 
-	seen := make(map[uuid.UUID]struct{}, len(c.Members))
+	seen := make(map[uuid.UUID]any, len(c.Members))
 	for _, member := range c.Members {
 		if _, ok := seen[member.EventID]; ok {
 			return NewInvalidCircuitError("circuit events must be unique", nil)
 		}
-		seen[member.EventID] = struct{}{}
+		seen[member.EventID] = nil
 	}
 	return nil
 }

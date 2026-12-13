@@ -397,6 +397,8 @@ func mapCircuitError(err error, fallbackMessage string) circuitHTTPError {
 			return circuitHTTPError{http.StatusConflict, Conflict, "Circuit changed concurrently; refetch and retry"}
 		case circuits.REASON_MEMBER_EVENT_ALREADY_EXISTS:
 			return circuitHTTPError{http.StatusConflict, Conflict, "Event is already a member of this circuit"}
+		case circuits.REASON_EVENT_ALREADY_IN_CIRCUIT:
+			return circuitHTTPError{http.StatusConflict, Conflict, circuitErr.Message}
 		case circuits.REASON_INVALID_CIRCUIT:
 			return circuitHTTPError{http.StatusBadRequest, InvalidBody, circuitErr.Message}
 		}

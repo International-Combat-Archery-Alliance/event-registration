@@ -24,4 +24,9 @@ type Repository interface {
 	UpdateMemberEvent(ctx context.Context, circuitID uuid.UUID, expectedVersion int, member MemberEvent) (Circuit, error)
 	// RemoveMemberEvent deletes a member event and bumps the circuit Version.
 	RemoveMemberEvent(ctx context.Context, circuitID uuid.UUID, expectedVersion int, eventID uuid.UUID) (Circuit, error)
+	// ListMemberCircuitsForEvent returns every circuit that lists this event as
+	// a member, with the circuit's scoring config. Product-wise an event
+	// belongs to at most one circuit, but the reverse-membership GSI returns
+	// all memberships regardless.
+	ListMemberCircuitsForEvent(ctx context.Context, eventID uuid.UUID) ([]EventMembership, error)
 }

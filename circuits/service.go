@@ -2,6 +2,7 @@ package circuits
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -87,6 +88,17 @@ func AddMemberEvent(ctx context.Context, repo Repository, circuitID, eventID uui
 		if member.EventID == eventID {
 			return Circuit{}, NewMemberEventAlreadyExistsError("event is already a member of this circuit", nil)
 		}
+	}
+	// An event belongs to at most one circuit. This check is not a uniqueness
+	// lock: a concurrent add to a different circuit could still race, but at
+	// ICAA scale a check-then-add is acceptable.
+	memberships, err := repo.ListMemberCircuitsForEvent(ctx, eventID)
+	if err != nil {
+		return Circuit{}, err
+	}
+	if len(memberships) > 0 {
+		return Circuit{}, NewEventAlreadyInCircuitError(
+			fmt.Sprintf("event %q is already a member of circuit %q", eventID, memberships[0].CircuitID), nil)
 	}
 	if err := validatePointsOverride(pointsOverride); err != nil {
 		return Circuit{}, err
