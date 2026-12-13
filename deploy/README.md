@@ -52,5 +52,6 @@ aws iam put-role-policy --role-name event-registration-github-deploy \
   the Lambda execution role; `CAPABILITY_IAM` is already in `samconfig.toml`)
 - CloudWatch Logs on `/aws/lambda/event-registration-*`
 
-No DynamoDB, SSM, or secret access: deploys only ship code, runtime config
-comes from SSM at Lambda startup via the execution role in `template.yml`.
+DynamoDB table management on `table/event-registration` (the table now lives
+in the SAM stack). No SSM or secret access: deploys only ship code, runtime
+config comes from SSM at Lambda startup via the execution role in `template.yml`.

@@ -136,6 +136,24 @@
         "logs:UntagLogGroup"
       ],
       "Resource": "arn:aws:logs:us-east-1:197461532156:log-group:/aws/lambda/event-registration-*"
+    },
+    {
+      "Sid": "DynamoDbTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateTable",
+        "dynamodb:DescribeTable",
+        "dynamodb:UpdateTable",
+        "dynamodb:DeleteTable",
+        "dynamodb:TagResource",
+        "dynamodb:UntagResource",
+        "dynamodb:DescribeContinuousBackups",
+        "dynamodb:UpdateContinuousBackups"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:197461532156:table/event-registration",
+        "arn:aws:dynamodb:us-east-1:197461532156:table/event-registration/index/*"
+      ]
     }
   ]
 }
