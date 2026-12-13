@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
@@ -445,7 +446,7 @@ func TestGetBracketFinalizedPlacementIgnoresLiveRows(t *testing.T) {
 			GetBracketSnapshotFunc: func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error) {
 				return snapshot, true, nil
 			},
-			GetFinalStandingsFunc: func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error) {
+			GetFinalStandingsFunc: func(ctx context.Context, eventID uuid.UUID, _ circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 				return final, true, nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -473,7 +474,7 @@ func TestGetBracketFinalizedPlacementIgnoresLiveRows(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, eventID uuid.UUID) ([]games.Game, error) {
 				return nil, nil
 			},
-			GetFinalStandingsFunc: func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error) {
+			GetFinalStandingsFunc: func(ctx context.Context, eventID uuid.UUID, _ circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 				return final, true, nil
 			},
 			GetTeamFunc: testTeamNames(),

@@ -15,10 +15,10 @@ import (
 
 type mockCircuitRepository struct {
 	CreateCircuitFunc        func(ctx context.Context, circuit circuits.Circuit) error
-	GetCircuitFunc           func(ctx context.Context, id uuid.UUID) (circuits.Circuit, error)
+	GetCircuitFunc           func(ctx context.Context, id uuid.UUID, consistency circuits.ReadConsistency) (circuits.Circuit, error)
 	ListCircuitsFunc         func(ctx context.Context) ([]circuits.Circuit, error)
 	UpdateCircuitFunc        func(ctx context.Context, circuit circuits.Circuit, expectedVersion int) (circuits.Circuit, error)
-	ListTeamEventResultsFunc func(ctx context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error)
+	ListTeamEventResultsFunc func(ctx context.Context, circuitID uuid.UUID, consistency circuits.ReadConsistency) ([]circuits.TeamEventResult, error)
 }
 
 func (m *mockCircuitRepository) CreateCircuit(ctx context.Context, circuit circuits.Circuit) error {
@@ -28,9 +28,9 @@ func (m *mockCircuitRepository) CreateCircuit(ctx context.Context, circuit circu
 	return nil
 }
 
-func (m *mockCircuitRepository) GetCircuit(ctx context.Context, id uuid.UUID) (circuits.Circuit, error) {
+func (m *mockCircuitRepository) GetCircuit(ctx context.Context, id uuid.UUID, consistency circuits.ReadConsistency) (circuits.Circuit, error) {
 	if m.GetCircuitFunc != nil {
-		return m.GetCircuitFunc(ctx, id)
+		return m.GetCircuitFunc(ctx, id, consistency)
 	}
 	return circuits.Circuit{}, fmt.Errorf("unexpected GetCircuit(%s)", id)
 }
@@ -49,9 +49,9 @@ func (m *mockCircuitRepository) UpdateCircuit(ctx context.Context, circuit circu
 	return circuits.Circuit{}, nil
 }
 
-func (m *mockCircuitRepository) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error) {
+func (m *mockCircuitRepository) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID, consistency circuits.ReadConsistency) ([]circuits.TeamEventResult, error) {
 	if m.ListTeamEventResultsFunc != nil {
-		return m.ListTeamEventResultsFunc(ctx, circuitID)
+		return m.ListTeamEventResultsFunc(ctx, circuitID, consistency)
 	}
 	return nil, nil
 }
@@ -102,7 +102,7 @@ func TestUpdateEventFinalizeScoresTheExistingCircuit(t *testing.T) {
 
 	var lookedUp uuid.UUID
 	circuitRepo := &mockCircuitRepository{
-		GetCircuitFunc: func(ctx context.Context, id uuid.UUID) (circuits.Circuit, error) {
+		GetCircuitFunc: func(ctx context.Context, id uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 			lookedUp = id
 			return circuits.Circuit{ID: id, DefaultPoints: circuits.PointsPerPosition{1: 100}}, nil
 		},
@@ -139,7 +139,7 @@ func TestUpdateEventFinalizeWrapsStandingsMismatch(t *testing.T) {
 		CircuitID: &circuitID,
 	}, nil)
 	circuitRepo := &mockCircuitRepository{
-		GetCircuitFunc: func(ctx context.Context, id uuid.UUID) (circuits.Circuit, error) {
+		GetCircuitFunc: func(ctx context.Context, id uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 			return circuits.Circuit{}, fmt.Errorf("lookup: %w", circuits.ErrStandingsEventMismatch)
 		},
 	}

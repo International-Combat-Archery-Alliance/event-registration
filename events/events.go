@@ -164,7 +164,7 @@ type Repository interface {
 	// GetFinalStandings returns the snapshot frozen at finalization. A false
 	// result means no snapshot exists; callers must not recompute official
 	// standings from mutable data in that case.
-	GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
+	GetFinalStandings(ctx context.Context, eventID uuid.UUID, consistency circuits.ReadConsistency) (games.FinalStandings, bool, error)
 
 	// ReplaceBracket commits a bracket generation or regeneration as one
 	// transaction: event version and phase CAS, the PLAYOFFS transition,
@@ -177,7 +177,8 @@ type Repository interface {
 	// commit. A false result means no bracket has been committed.
 	GetBracketSnapshot(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 	// ListEventsForCircuit returns the events that belong to a circuit, ordered
-	// by start time.
+	// by start time. It queries a global secondary index, which is always
+	// eventually consistent, so it takes no ReadConsistency.
 	ListEventsForCircuit(ctx context.Context, circuitID uuid.UUID) ([]Event, error)
 }
 

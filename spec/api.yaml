@@ -307,14 +307,7 @@ paths:
     get:
       operationId: GetEventsV1TeamsByIdTeamId
       summary: Get a team
-      description: >-
-        Get one team by id. The "by-id" segment is an alternate-lookup segment
-        that avoids the standard library net/http ServeMux ambiguity with the
-        /events/v1/{eventId}/... route family. A two-segment detail route under
-        /events/v1 (e.g. /events/v1/teams/{teamId}) is structurally impossible
-        next to those wildcard-scoped routes: the two patterns overlap on paths
-        such as /events/v1/teams/games and neither is more specific, so ServeMux
-        panics at registration.
+      description: Get one team by id.
       security: []
       parameters:
         - name: teamId

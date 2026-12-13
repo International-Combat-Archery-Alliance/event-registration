@@ -102,13 +102,13 @@ func finalStandingsFromDynamo(item finalStandingsDynamo) (games.FinalStandings, 
 	return games.FinalStandings{EventID: eventID, Entries: entries}, nil
 }
 
-func (d *DB) GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error) {
+func (d *DB) GetFinalStandings(ctx context.Context, eventID uuid.UUID, consistency circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
 	resp, err := d.dynamoClient.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:      aws.String(d.tableName),
-		ConsistentRead: aws.Bool(true),
+		ConsistentRead: aws.Bool(consistency == circuits.Strong),
 		Key: map[string]types.AttributeValue{
 			"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
 			"SK": &types.AttributeValueMemberS{Value: finalStandingsSK},

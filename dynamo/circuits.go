@@ -214,13 +214,13 @@ func (d *DB) CreateCircuit(ctx context.Context, circuit circuits.Circuit) error 
 // GetCircuit returns a circuit master. Member events are read separately via
 // the events GSI2 (see events.ListEventsForCircuit), so this is a single
 // keyed GetItem.
-func (d *DB) GetCircuit(ctx context.Context, id uuid.UUID) (circuits.Circuit, error) {
+func (d *DB) GetCircuit(ctx context.Context, id uuid.UUID, consistency circuits.ReadConsistency) (circuits.Circuit, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
 	resp, err := d.dynamoClient.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:      aws.String(d.tableName),
-		ConsistentRead: aws.Bool(true),
+		ConsistentRead: aws.Bool(consistency == circuits.Strong),
 		Key:            circuitKey(id),
 	})
 	if err != nil {
@@ -248,7 +248,8 @@ func (d *DB) GetCircuit(ctx context.Context, id uuid.UUID) (circuits.Circuit, er
 }
 
 // ListCircuits returns every circuit ordered by start date. Circuits are few,
-// so a single unpaginated GSI query is sufficient.
+// so a single unpaginated GSI query is sufficient. GSI1 is always eventually
+// consistent, so there is no ReadConsistency parameter.
 func (d *DB) ListCircuits(ctx context.Context) ([]circuits.Circuit, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -324,7 +325,7 @@ func (d *DB) UpdateCircuit(ctx context.Context, circuit circuits.Circuit, expect
 // ListTeamEventResults returns every team-event-result row in a circuit
 // partition. The circuit master shares the partition but carries no TeamID,
 // which is what distinguishes it from a result row.
-func (d *DB) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error) {
+func (d *DB) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID, consistency circuits.ReadConsistency) ([]circuits.TeamEventResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
@@ -338,7 +339,7 @@ func (d *DB) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID) ([]c
 
 	result, err := d.dynamoClient.Query(ctx, &dynamodb.QueryInput{
 		TableName:                 aws.String(d.tableName),
-		ConsistentRead:            aws.Bool(true),
+		ConsistentRead:            aws.Bool(consistency == circuits.Strong),
 		KeyConditionExpression:    expr.KeyCondition(),
 		FilterExpression:          expr.Filter(),
 		ExpressionAttributeNames:  expr.Names(),

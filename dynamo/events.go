@@ -487,6 +487,8 @@ func (d *DB) GetEvents(ctx context.Context, limit int32, cursor *string) (events
 	}, nil
 }
 
+// ListEventsForCircuit returns the events in a circuit via GSI2, which is
+// always eventually consistent, so there is no ReadConsistency parameter.
 func (d *DB) ListEventsForCircuit(ctx context.Context, circuitID uuid.UUID) ([]events.Event, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()

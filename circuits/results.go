@@ -27,7 +27,7 @@ func TeamEventResultsForEvent(ctx context.Context, repo Repository, circuitID *u
 		return nil, fmt.Errorf("%w: standings for %s, expected %s", ErrStandingsEventMismatch, standings.EventID, eventID)
 	}
 
-	circuit, err := repo.GetCircuit(ctx, *circuitID)
+	circuit, err := repo.GetCircuit(ctx, *circuitID, Strong)
 	if err != nil {
 		return nil, err
 	}

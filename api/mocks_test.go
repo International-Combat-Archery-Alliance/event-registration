@@ -176,13 +176,13 @@ type mockDB struct {
 	ReplaceBracketFunc                       func(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase events.EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
 	GetBracketSnapshotFunc                   func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
 	FinalizeEventFunc                        func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error
-	GetFinalStandingsFunc                    func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
+	GetFinalStandingsFunc                    func(ctx context.Context, eventID uuid.UUID, consistency circuits.ReadConsistency) (games.FinalStandings, bool, error)
 	ListEventsForCircuitFunc                 func(ctx context.Context, circuitID uuid.UUID) ([]events.Event, error)
 	CreateCircuitFunc                        func(ctx context.Context, circuit circuits.Circuit) error
-	GetCircuitFunc                           func(ctx context.Context, id uuid.UUID) (circuits.Circuit, error)
+	GetCircuitFunc                           func(ctx context.Context, id uuid.UUID, consistency circuits.ReadConsistency) (circuits.Circuit, error)
 	ListCircuitsFunc                         func(ctx context.Context) ([]circuits.Circuit, error)
 	UpdateCircuitFunc                        func(ctx context.Context, circuit circuits.Circuit, expectedVersion int) (circuits.Circuit, error)
-	ListTeamEventResultsFunc                 func(ctx context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error)
+	ListTeamEventResultsFunc                 func(ctx context.Context, circuitID uuid.UUID, consistency circuits.ReadConsistency) ([]circuits.TeamEventResult, error)
 }
 
 func (m *mockDB) DeleteExpiredRegistration(ctx context.Context, registration registration.Registration, intent registration.RegistrationIntent, event events.Event) error {
@@ -405,9 +405,9 @@ func (m *mockDB) FinalizeEvent(ctx context.Context, event events.Event, expected
 	return nil
 }
 
-func (m *mockDB) GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error) {
+func (m *mockDB) GetFinalStandings(ctx context.Context, eventID uuid.UUID, consistency circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 	if m.GetFinalStandingsFunc != nil {
-		return m.GetFinalStandingsFunc(ctx, eventID)
+		return m.GetFinalStandingsFunc(ctx, eventID, consistency)
 	}
 	return games.FinalStandings{}, false, nil
 }
@@ -426,9 +426,9 @@ func (m *mockDB) CreateCircuit(ctx context.Context, circuit circuits.Circuit) er
 	return nil
 }
 
-func (m *mockDB) GetCircuit(ctx context.Context, id uuid.UUID) (circuits.Circuit, error) {
+func (m *mockDB) GetCircuit(ctx context.Context, id uuid.UUID, consistency circuits.ReadConsistency) (circuits.Circuit, error) {
 	if m.GetCircuitFunc != nil {
-		return m.GetCircuitFunc(ctx, id)
+		return m.GetCircuitFunc(ctx, id, consistency)
 	}
 	return circuits.Circuit{}, circuits.NewCircuitDoesNotExistError("circuit not found", nil)
 }
@@ -447,9 +447,9 @@ func (m *mockDB) UpdateCircuit(ctx context.Context, circuit circuits.Circuit, ex
 	return circuits.Circuit{}, nil
 }
 
-func (m *mockDB) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error) {
+func (m *mockDB) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID, consistency circuits.ReadConsistency) ([]circuits.TeamEventResult, error) {
 	if m.ListTeamEventResultsFunc != nil {
-		return m.ListTeamEventResultsFunc(ctx, circuitID)
+		return m.ListTeamEventResultsFunc(ctx, circuitID, consistency)
 	}
 	return nil, nil
 }

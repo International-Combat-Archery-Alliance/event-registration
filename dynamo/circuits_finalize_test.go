@@ -212,7 +212,7 @@ func TestFinalizeRefusesResultsOverTheTransactionBudget(t *testing.T) {
 	after, err := db.GetEvent(ctx, eventID)
 	require.NoError(t, err)
 	assert.Equal(t, events.EventPhaseQualifying, after.Phase)
-	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	_, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	assert.False(t, ok, "a refused finalize writes no snapshot")
 }
@@ -236,7 +236,7 @@ func TestFinalizeNonCircuitEventWritesNoResults(t *testing.T) {
 	after, err := db.GetEvent(ctx, eventID)
 	require.NoError(t, err)
 	assert.Equal(t, events.EventPhaseFinalized, after.Phase)
-	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	_, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	assert.True(t, ok)
 }

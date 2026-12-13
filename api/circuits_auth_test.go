@@ -81,7 +81,7 @@ func TestCircuitMutationsRequireAdmin(t *testing.T) {
 				*called = true
 				return nil
 			},
-			GetCircuitFunc: func(context.Context, uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(context.Context, uuid.UUID, circuits.ReadConsistency) (circuits.Circuit, error) {
 				*called = true
 				return circuit, nil
 			},
@@ -215,7 +215,7 @@ func TestCircuitPatchStaleVersionConflict(t *testing.T) {
 	circuit := testAPICircuit()
 	mutated := false
 	mock := &mockDB{
-		GetCircuitFunc: func(context.Context, uuid.UUID) (circuits.Circuit, error) {
+		GetCircuitFunc: func(context.Context, uuid.UUID, circuits.ReadConsistency) (circuits.Circuit, error) {
 			return circuit, nil
 		},
 		UpdateCircuitFunc: func(context.Context, circuits.Circuit, int) (circuits.Circuit, error) {

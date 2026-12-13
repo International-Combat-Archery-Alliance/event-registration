@@ -29,7 +29,7 @@ func TestCircuitStandingsHandler(t *testing.T) {
 		teamOrphan := uuid.MustParse("cccccccc-cccc-cccc-cccc-cccccccccccc")
 
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, id uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, id uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				require.Equal(t, circuit.ID, id)
 				return circuit, nil
 			},
@@ -37,7 +37,7 @@ func TestCircuitStandingsHandler(t *testing.T) {
 				require.Equal(t, circuit.ID, circuitID)
 				return []events.Event{{ID: eventOne}, {ID: eventTwo}}, nil
 			},
-			ListTeamEventResultsFunc: func(_ context.Context, circuitID uuid.UUID) ([]circuits.TeamEventResult, error) {
+			ListTeamEventResultsFunc: func(_ context.Context, circuitID uuid.UUID, _ circuits.ReadConsistency) ([]circuits.TeamEventResult, error) {
 				require.Equal(t, circuit.ID, circuitID)
 				return []circuits.TeamEventResult{
 					{EventID: eventOne, TeamID: teamAlpha, FrozenTeamName: "Alpha", Placement: ptr.Int(1), Points: 100},
@@ -63,7 +63,7 @@ func TestCircuitStandingsHandler(t *testing.T) {
 
 	t.Run("missing circuit is a 404", func(t *testing.T) {
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				return circuits.Circuit{}, circuits.NewCircuitDoesNotExistError("missing", nil)
 			},
 		}

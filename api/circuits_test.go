@@ -48,7 +48,7 @@ func TestCircuitsMuxRoutes(t *testing.T) {
 	circuitEvent := testAPICircuitEvent(circuit.ID)
 	var gotCircuitID uuid.UUID
 	mock := &mockDB{
-		GetCircuitFunc: func(_ context.Context, id uuid.UUID) (circuits.Circuit, error) {
+		GetCircuitFunc: func(_ context.Context, id uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 			gotCircuitID = id
 			return circuit, nil
 		},
@@ -169,7 +169,7 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 	t.Run("public detail does not require a token", func(t *testing.T) {
 		circuit := testAPICircuit()
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				return circuit, nil
 			},
 		}
@@ -183,7 +183,7 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 	t.Run("public standings does not require a token", func(t *testing.T) {
 		circuit := testAPICircuit()
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				return circuit, nil
 			},
 		}
@@ -227,7 +227,7 @@ func TestCircuitHandlerErrors(t *testing.T) {
 
 	t.Run("get missing circuit is a 404", func(t *testing.T) {
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				return circuits.Circuit{}, circuits.NewCircuitDoesNotExistError("missing", nil)
 			},
 		}
@@ -243,7 +243,7 @@ func TestCircuitHandlerErrors(t *testing.T) {
 
 	t.Run("patch version conflict is a 409", func(t *testing.T) {
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				return testAPICircuit(), nil
 			},
 			UpdateCircuitFunc: func(_ context.Context, circuit circuits.Circuit, _ int) (circuits.Circuit, error) {
