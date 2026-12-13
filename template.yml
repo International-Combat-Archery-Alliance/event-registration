@@ -23,23 +23,63 @@ Parameters:
     Default: ""
     Description: Sandbox local signing key for webhook
 
-Mappings:
-  attributes:
-    dynamo:
-      tableName: event-registration
-
 Globals:
   Function:
     Timeout: 10
     MemorySize: 128
     Environment:
       Variables:
-        DYNAMO_TABLE_NAME: !FindInMap [attributes, dynamo, tableName]
+        DYNAMO_TABLE_NAME: !Ref EventRegistrationTable
         STRIPE_SECRET_KEY: !Ref StripeSecretKey
         STRIPE_ENDPOINT_SECRET: !Ref StripeEndpointSecret
         OTEL_EXPORTER_OTLP_ENDPOINT: ""
 
 Resources:
+  EventRegistrationTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: event-registration
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+        - AttributeName: GSI2PK
+          AttributeType: S
+        - AttributeName: GSI2SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: GSI2
+          KeySchema:
+            - AttributeName: GSI2PK
+              KeyType: HASH
+            - AttributeName: GSI2SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
   EventRegistrationHttp:
     Type: AWS::Serverless::HttpApi
   EventsApiMapping:
@@ -66,9 +106,9 @@ Resources:
               - dynamodb:Query
               - dynamodb:Scan
               - dynamodb:TransactWriteItems
-            Resource: 
-              - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/event-registration"
-              - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/event-registration/index/*"
+            Resource:
+              - !GetAtt EventRegistrationTable.Arn
+              - !Sub "${EventRegistrationTable.Arn}/index/*"
           - Effect: Allow
             Action:
               - ssm:GetParameter
@@ -95,5 +135,4 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/${ICAAEventRegistration}
-      RetentionInDays: 30 
-
+      RetentionInDays: 30
