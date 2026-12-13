@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -155,10 +156,11 @@ type Repository interface {
 	GetTeam(ctx context.Context, id uuid.UUID) (teams.Team, error)
 
 	// FinalizeEvent commits the FINALIZED transition as one transaction: the
-	// event Version CAS, the expected phase, the completed event body, and the
-	// FinalStandings snapshot. A stale read or a concurrent result/generation/
-	// bracket commit makes the whole transaction fail.
-	FinalizeEvent(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings) error
+	// event Version CAS, the expected phase, the completed event body, the
+	// FinalStandings snapshot, and the circuit team event results derived from
+	// that snapshot. A stale read or a concurrent result/generation/bracket
+	// commit makes the whole transaction fail.
+	FinalizeEvent(ctx context.Context, event Event, expectedVersion int, expectedPhase EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error
 	// GetFinalStandings returns the snapshot frozen at finalization. A false
 	// result means no snapshot exists; callers must not recompute official
 	// standings from mutable data in that case.
@@ -179,7 +181,7 @@ type Repository interface {
 	ListEventsForCircuit(ctx context.Context, circuitID uuid.UUID) ([]Event, error)
 }
 
-func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event) (Event, error) {
+func UpdateEvent(ctx context.Context, repo Repository, circuitRepo circuits.Repository, id uuid.UUID, event Event) (Event, error) {
 	ctx, span := tracer.Start(ctx, "UpdateEvent")
 	defer span.End()
 
@@ -236,6 +238,7 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 	// event keeps working without the check so body-only updates remain
 	// available; it also never rewrites the frozen snapshot.
 	var finalStandings *games.FinalStandings
+	var results []circuits.TeamEventResult
 	if nextPhase == EventPhaseFinalized && existingPhase != EventPhaseFinalized {
 		storedGames, err := repo.ListGamesForEventConsistent(ctx, id)
 		if err != nil {
@@ -294,6 +297,22 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 			return Event{}, wrapped
 		}
 		finalStandings = &derived
+
+		// Finalize scores the circuit the event belonged to before this PATCH,
+		// so moving an event between circuits cannot retroactively score the
+		// newly assigned one.
+		results, err = circuits.TeamEventResultsForEvent(ctx, circuitRepo, existingEvent.CircuitID, existingEvent.CircuitPointsOverride, id, *finalStandings)
+		if err != nil {
+			if errors.Is(err, circuits.ErrStandingsEventMismatch) {
+				wrapped := NewFinalizePreconditionError(fmt.Sprintf("Cannot finalize: %s", err.Error()), err)
+				span.RecordError(wrapped)
+				span.SetStatus(codes.Error, wrapped.Error())
+				return Event{}, wrapped
+			}
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return Event{}, err
+		}
 	}
 
 	updatedEvent := Event{
@@ -336,7 +355,7 @@ func UpdateEvent(ctx context.Context, repo Repository, id uuid.UUID, event Event
 			span.SetStatus(codes.Error, err.Error())
 			return Event{}, err
 		}
-		err = repo.FinalizeEvent(ctx, updatedEvent, existingEvent.Version, existingPhase, *finalStandings)
+		err = repo.FinalizeEvent(ctx, updatedEvent, existingEvent.Version, existingPhase, *finalStandings, results)
 	} else {
 		err = repo.UpdateEvent(ctx, updatedEvent)
 	}

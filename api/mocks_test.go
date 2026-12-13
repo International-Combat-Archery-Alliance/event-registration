@@ -175,7 +175,7 @@ type mockDB struct {
 	OverridePlayoffSidesCheckedFunc          func(ctx context.Context, eventID uuid.UUID, expectedVersion int, stored, updated games.Game) error
 	ReplaceBracketFunc                       func(ctx context.Context, eventID uuid.UUID, expectedVersion int, expectedPhase events.EventPhase, snapshot games.BracketSnapshot, lastGameNo int, bracket []games.Game) error
 	GetBracketSnapshotFunc                   func(ctx context.Context, eventID uuid.UUID) (games.BracketSnapshot, bool, error)
-	FinalizeEventFunc                        func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error
+	FinalizeEventFunc                        func(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error
 	GetFinalStandingsFunc                    func(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error)
 	ListEventsForCircuitFunc                 func(ctx context.Context, circuitID uuid.UUID) ([]events.Event, error)
 	CreateCircuitFunc                        func(ctx context.Context, circuit circuits.Circuit) error
@@ -397,9 +397,9 @@ func (m *mockDB) GetBracketSnapshot(ctx context.Context, eventID uuid.UUID) (gam
 	return games.BracketSnapshot{}, false, nil
 }
 
-func (m *mockDB) FinalizeEvent(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings) error {
+func (m *mockDB) FinalizeEvent(ctx context.Context, event events.Event, expectedVersion int, expectedPhase events.EventPhase, standings games.FinalStandings, results []circuits.TeamEventResult) error {
 	if m.FinalizeEventFunc != nil {
-		return m.FinalizeEventFunc(ctx, event, expectedVersion, expectedPhase, standings)
+		return m.FinalizeEventFunc(ctx, event, expectedVersion, expectedPhase, standings, results)
 	}
 	return nil
 }

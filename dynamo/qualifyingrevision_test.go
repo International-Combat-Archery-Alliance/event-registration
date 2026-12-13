@@ -537,7 +537,7 @@ func TestFinalizeRaceWithPendingGeneration(t *testing.T) {
 		require.NoError(t, err)
 		body := event
 		body.Phase = events.EventPhaseFinalized
-		updated, err := events.UpdateEvent(ctx, db, eventID, body)
+		updated, err := events.UpdateEvent(ctx, db, db, eventID, body)
 		require.NoError(t, err)
 		assert.Equal(t, events.EventPhaseFinalized, updated.Phase)
 		assert.Nil(t, updated.PendingQualifyingWrite)
