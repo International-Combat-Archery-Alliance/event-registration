@@ -417,7 +417,7 @@ paths:
     get:
       operationId: GetEventsV1Circuits
       summary: List circuits
-      description: Public list of circuit masters ordered by start date.
+      description: Public list of circuits ordered by start date.
       security: []
       responses:
         '200':
@@ -475,15 +475,7 @@ paths:
     get:
       operationId: GetEventsV1CircuitsByIdCircuitId
       summary: Get a circuit
-      description: >-
-        Get one circuit by id with its member events. The "by-id" segment is an
-        alternate-lookup segment that avoids the standard library net/http
-        ServeMux ambiguity with the /events/v1/{eventId}/... route family. A
-        two-segment detail route under /events/v1 (e.g.
-        /events/v1/circuits/{circuitId}) is structurally impossible next to
-        those wildcard-scoped routes: the two patterns overlap on paths such as
-        /events/v1/circuits/games and neither is more specific, so ServeMux
-        panics at registration.
+      description: Get one circuit by id with its member events.
       security: []
       parameters:
         - name: circuitId
@@ -2247,13 +2239,16 @@ components:
       example: PLANNED
     CircuitPoints:
       type: object
-      description: Placement-to-points table keyed by decimal placement (1 or greater).
+      description: Placement-to-points mapping. Multiple placements may share the same points value.
       additionalProperties:
         type: integer
       example:
         '1': 100
         '2': 80
-        '3': 60
+        '3': 65
+        '4': 55
+        '5': 45
+        '6': 45
     CircuitMemberEvent:
       type: object
       required:

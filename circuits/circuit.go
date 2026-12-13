@@ -27,7 +27,8 @@ func (s CircuitStatus) Valid() bool {
 	}
 }
 
-// DefaultPoints is a placement-to-points table. Placement keys start at 1; a
+// DefaultPoints is a placement-to-points table. Placement keys start at 1;
+// values need not be unique (tied placements may share a points value), and a
 // placement beyond the table's largest key scores zero.
 type DefaultPoints map[int]int
 
