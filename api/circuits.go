@@ -133,7 +133,7 @@ func (a *API) GetEventsV1CircuitsByIdCircuitId(ctx context.Context, request GetE
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	circuit, err := a.db.GetCircuit(ctx, request.CircuitId)
+	circuit, err := a.db.GetCircuit(ctx, request.CircuitId, circuits.Eventual)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -199,7 +199,7 @@ func (a *API) GetEventsV1CircuitsByIdCircuitIdStandings(ctx context.Context, req
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	circuit, err := a.db.GetCircuit(ctx, request.CircuitId)
+	circuit, err := a.db.GetCircuit(ctx, request.CircuitId, circuits.Eventual)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -228,7 +228,7 @@ func (a *API) GetEventsV1CircuitsByIdCircuitIdStandings(ctx context.Context, req
 		memberEventIDs = append(memberEventIDs, memberEvent.ID)
 	}
 
-	results, err := a.db.ListTeamEventResults(ctx, circuit.ID)
+	results, err := a.db.ListTeamEventResults(ctx, circuit.ID, circuits.Eventual)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())

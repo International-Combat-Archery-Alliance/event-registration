@@ -307,14 +307,7 @@ paths:
     get:
       operationId: GetEventsV1TeamsByIdTeamId
       summary: Get a team
-      description: >-
-        Get one team by id. The "by-id" segment is an alternate-lookup segment
-        that avoids the standard library net/http ServeMux ambiguity with the
-        /events/v1/{eventId}/... route family. A two-segment detail route under
-        /events/v1 (e.g. /events/v1/teams/{teamId}) is structurally impossible
-        next to those wildcard-scoped routes: the two patterns overlap on paths
-        such as /events/v1/teams/games and neither is more specific, so ServeMux
-        panics at registration.
+      description: Get one team by id.
       security: []
       parameters:
         - name: teamId
@@ -417,7 +410,7 @@ paths:
     get:
       operationId: GetEventsV1Circuits
       summary: List circuits
-      description: Public list of circuits ordered by start date.
+      description: Public list of circuits, earliest start date first.
       security: []
       responses:
         '200':
@@ -442,7 +435,7 @@ paths:
     post:
       operationId: PostEventsV1Circuits
       summary: Create a circuit
-      description: Admin endpoint to create a circuit.
+      description: Admin endpoint to create a circuit. The server assigns its id and version.
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -460,7 +453,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Circuit'
         '400':
-          description: Invalid circuit body.
+          description: Invalid circuit body, points table, or date range.
           content:
             application/json:
               schema:
@@ -475,7 +468,7 @@ paths:
     get:
       operationId: GetEventsV1CircuitsByIdCircuitId
       summary: Get a circuit
-      description: Get one circuit by id with its events.
+      description: Get one circuit by id, including its events ordered by start time.
       security: []
       parameters:
         - name: circuitId
@@ -499,7 +492,7 @@ paths:
                   circuit:
                     $ref: '#/components/schemas/Circuit'
         '400':
-          description: Bad request.
+          description: Malformed circuit id.
           content:
             application/json:
               schema:
@@ -519,7 +512,7 @@ paths:
     patch:
       operationId: PatchEventsV1CircuitsByIdCircuitId
       summary: Update a circuit
-      description: Admin endpoint for optimistic circuit updates.
+      description: Admin endpoint for optimistic updates to the name, description, dates, status, and points table.
       security:
         - icaaCookieAuth: [admin]
         - icaaBearerAuth: [admin]
@@ -546,7 +539,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Circuit'
         '400':
-          description: Invalid circuit body.
+          description: Malformed circuit id or invalid circuit body.
           content:
             application/json:
               schema:
@@ -573,7 +566,10 @@ paths:
     get:
       operationId: GetEventsV1CircuitsByIdCircuitIdStandings
       summary: Get circuit standings
-      description: Public standings for a circuit. Ordered by total points descending; ties break on best placement, then team name.
+      description: >-
+        Public standings for a circuit, highest total points first. Ties break
+        on best placement, then team name. Points come from the circuit's
+        finalized events.
       security: []
       parameters:
         - name: circuitId
@@ -599,7 +595,7 @@ paths:
                     items:
                       $ref: '#/components/schemas/CircuitStanding'
         '400':
-          description: Bad request.
+          description: Malformed circuit id.
           content:
             application/json:
               schema:
@@ -1880,10 +1876,19 @@ components:
         circuitId:
           type: string
           format: uuid
+          nullable: true
           description: The circuit this event belongs to. Omit or set to null to remove the event from its circuit.
           example: 00000000-0000-0000-0000-000000000000
         circuitPointsOverride:
-          $ref: '#/components/schemas/CircuitPoints'
+          allOf:
+            - $ref: '#/components/schemas/CircuitPoints'
+          description: >-
+            Points table that replaces the circuit's default for this event.
+            Omit or set to null to use the circuit's default; placements not
+            listed score zero.
+          example:
+            '1': 120
+            '2': 90
         tiebreakers:
           type: array
           description: Ordered tiebreak keys for standings and Swiss pairing (D34). Omitted or empty means the default NET, WINS, PF, NAME.
@@ -2128,7 +2133,7 @@ components:
       example: PLANNED
     CircuitPoints:
       type: object
-      description: Placement-to-points mapping. Multiple placements may share the same points value.
+      description: Placement-to-points table. Multiple placements may share the same points value; a placement not listed scores zero.
       additionalProperties:
         type: integer
       example:
@@ -2166,6 +2171,7 @@ components:
         description:
           type: string
           maxLength: 1000
+          description: Optional public description of the circuit.
           example: A season-long regional series.
         startDate:
           type: string
@@ -2202,6 +2208,7 @@ components:
           example: Alpha Archers
         points:
           type: integer
+          description: Total points earned across the circuit's events.
           example: 180
         bestPlacement:
           type: integer
@@ -2224,6 +2231,7 @@ components:
         description:
           type: string
           maxLength: 1000
+          description: Optional public description of the circuit.
           example: A season-long regional series.
         startDate:
           type: string
@@ -2234,7 +2242,9 @@ components:
           format: date-time
           example: "2026-10-01T00:00:00.000Z"
         status:
-          $ref: '#/components/schemas/CircuitStatus'
+          allOf:
+            - $ref: '#/components/schemas/CircuitStatus'
+          description: Initial lifecycle state. Defaults to PLANNED when omitted.
         defaultPoints:
           $ref: '#/components/schemas/CircuitPoints'
     CircuitUpdateRequest:
@@ -2264,9 +2274,13 @@ components:
           description: New end date. Omit to keep the current end date.
           example: "2026-10-01T00:00:00.000Z"
         status:
-          $ref: '#/components/schemas/CircuitStatus'
+          allOf:
+            - $ref: '#/components/schemas/CircuitStatus'
+          description: New lifecycle state. Omit to keep the current status.
         defaultPoints:
-          $ref: '#/components/schemas/CircuitPoints'
+          allOf:
+            - $ref: '#/components/schemas/CircuitPoints'
+          description: New points table. Omit to keep the current table.
         version:
           type: integer
           description: Expected circuit version for optimistic concurrency.

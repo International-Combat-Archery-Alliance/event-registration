@@ -41,7 +41,7 @@ func CreateCircuit(ctx context.Context, repo Repository, circuit Circuit) (Circu
 // UpdateCircuit reads the circuit, applies the non-nil patch fields, and
 // writes the next version guarded by the version the caller supplied.
 func UpdateCircuit(ctx context.Context, repo Repository, id uuid.UUID, update CircuitUpdate) (Circuit, error) {
-	existing, err := repo.GetCircuit(ctx, id)
+	existing, err := repo.GetCircuit(ctx, id, Strong)
 	if err != nil {
 		return Circuit{}, err
 	}

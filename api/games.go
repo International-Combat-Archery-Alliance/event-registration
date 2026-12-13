@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
@@ -106,7 +107,7 @@ func (a *API) GetEventsV1EventIdStandings(ctx context.Context, request GetEvents
 	// from current games, participations, bracket rows, or team names would
 	// let later edits rewrite history.
 	if event.Phase.NormalizeDefault() == events.EventPhaseFinalized {
-		final, ok, err := a.db.GetFinalStandings(ctx, request.EventId)
+		final, ok, err := a.db.GetFinalStandings(ctx, request.EventId, circuits.Eventual)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())

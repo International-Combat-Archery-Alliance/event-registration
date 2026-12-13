@@ -11,18 +11,18 @@ import (
 
 type mockRepository struct {
 	createCircuitFunc        func(ctx context.Context, circuit Circuit) error
-	getCircuitFunc           func(ctx context.Context, id uuid.UUID) (Circuit, error)
+	getCircuitFunc           func(ctx context.Context, id uuid.UUID, consistency ReadConsistency) (Circuit, error)
 	listCircuitsFunc         func(ctx context.Context) ([]Circuit, error)
 	updateCircuitFunc        func(ctx context.Context, circuit Circuit, expectedVersion int) (Circuit, error)
-	listTeamEventResultsFunc func(ctx context.Context, circuitID uuid.UUID) ([]TeamEventResult, error)
+	listTeamEventResultsFunc func(ctx context.Context, circuitID uuid.UUID, consistency ReadConsistency) ([]TeamEventResult, error)
 }
 
 func (m *mockRepository) CreateCircuit(ctx context.Context, circuit Circuit) error {
 	return m.createCircuitFunc(ctx, circuit)
 }
 
-func (m *mockRepository) GetCircuit(ctx context.Context, id uuid.UUID) (Circuit, error) {
-	return m.getCircuitFunc(ctx, id)
+func (m *mockRepository) GetCircuit(ctx context.Context, id uuid.UUID, consistency ReadConsistency) (Circuit, error) {
+	return m.getCircuitFunc(ctx, id, consistency)
 }
 
 func (m *mockRepository) ListCircuits(ctx context.Context) ([]Circuit, error) {
@@ -33,9 +33,9 @@ func (m *mockRepository) UpdateCircuit(ctx context.Context, circuit Circuit, exp
 	return m.updateCircuitFunc(ctx, circuit, expectedVersion)
 }
 
-func (m *mockRepository) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID) ([]TeamEventResult, error) {
+func (m *mockRepository) ListTeamEventResults(ctx context.Context, circuitID uuid.UUID, consistency ReadConsistency) ([]TeamEventResult, error) {
 	if m.listTeamEventResultsFunc != nil {
-		return m.listTeamEventResultsFunc(ctx, circuitID)
+		return m.listTeamEventResultsFunc(ctx, circuitID, consistency)
 	}
 	return nil, nil
 }
@@ -93,7 +93,7 @@ func TestUpdateCircuit(t *testing.T) {
 		var written Circuit
 		var expectedVersion int
 		repo := &mockRepository{
-			getCircuitFunc: func(_ context.Context, id uuid.UUID) (Circuit, error) {
+			getCircuitFunc: func(_ context.Context, id uuid.UUID, _ ReadConsistency) (Circuit, error) {
 				assert.Equal(t, existingID, id)
 				return existing, nil
 			},
@@ -125,7 +125,7 @@ func TestUpdateCircuit(t *testing.T) {
 	t.Run("stale version is a conflict", func(t *testing.T) {
 		writeCalled := false
 		repo := &mockRepository{
-			getCircuitFunc: func(_ context.Context, _ uuid.UUID) (Circuit, error) {
+			getCircuitFunc: func(_ context.Context, _ uuid.UUID, _ ReadConsistency) (Circuit, error) {
 				return existing, nil
 			},
 			updateCircuitFunc: func(_ context.Context, _ Circuit, _ int) (Circuit, error) {

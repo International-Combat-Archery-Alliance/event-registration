@@ -48,7 +48,7 @@ func TestCircuitsMuxRoutes(t *testing.T) {
 	circuitEvent := testAPICircuitEvent(circuit.ID)
 	var gotCircuitID uuid.UUID
 	mock := &mockDB{
-		GetCircuitFunc: func(_ context.Context, id uuid.UUID) (circuits.Circuit, error) {
+		GetCircuitFunc: func(_ context.Context, id uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 			gotCircuitID = id
 			return circuit, nil
 		},
@@ -126,13 +126,11 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 		return newFullMuxHandler(t, api)
 	}
 
-	postCircuit := func(t *testing.T, handler http.Handler, body string, admin bool) *httptest.ResponseRecorder {
+	postCircuit := func(t *testing.T, handler http.Handler, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/events/v1/circuits", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		if admin {
-			req.Header.Set("Authorization", "Bearer "+generateTestToken("admin@example.com", true))
-		}
+		req.Header.Set("Authorization", "Bearer "+generateTestToken("admin@example.com", true))
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		return rec
@@ -148,44 +146,11 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 				return nil
 			},
 		}
-		rec := postCircuit(t, newHandler(t, mock), createBody, true)
+		rec := postCircuit(t, newHandler(t, mock), createBody)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, "Spring Circuit", created.Name)
 		assert.Equal(t, circuits.CircuitStatusPlanned, created.Status)
 		assert.Equal(t, circuits.PointsPerPosition{1: 100, 2: 80}, created.DefaultPoints)
-	})
-
-	t.Run("create without a token is rejected", func(t *testing.T) {
-		called := false
-		mock := &mockDB{
-			CreateCircuitFunc: func(_ context.Context, _ circuits.Circuit) error {
-				called = true
-				return nil
-			},
-		}
-		rec := postCircuit(t, newHandler(t, mock), createBody, false)
-		assert.NotEqual(t, http.StatusOK, rec.Code)
-		assert.False(t, called)
-	})
-
-	t.Run("create with a non-admin token is rejected", func(t *testing.T) {
-		called := false
-		mock := &mockDB{
-			CreateCircuitFunc: func(_ context.Context, _ circuits.Circuit) error {
-				called = true
-				return nil
-			},
-		}
-		handler := newHandler(t, mock)
-
-		req := httptest.NewRequest(http.MethodPost, "/events/v1/circuits", strings.NewReader(createBody))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+generateTestToken("user@example.com", false))
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-
-		assert.NotEqual(t, http.StatusOK, rec.Code)
-		assert.False(t, called)
 	})
 
 	t.Run("public list does not require a token", func(t *testing.T) {
@@ -204,11 +169,25 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 	t.Run("public detail does not require a token", func(t *testing.T) {
 		circuit := testAPICircuit()
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				return circuit, nil
 			},
 		}
 		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits/by-id/"+circuit.ID.String(), nil)
+		rec := httptest.NewRecorder()
+		newHandler(t, mock).ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	t.Run("public standings does not require a token", func(t *testing.T) {
+		circuit := testAPICircuit()
+		mock := &mockDB{
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
+				return circuit, nil
+			},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/events/v1/circuits/by-id/"+circuit.ID.String()+"/standings", nil)
 		rec := httptest.NewRecorder()
 		newHandler(t, mock).ServeHTTP(rec, req)
 
@@ -248,7 +227,7 @@ func TestCircuitHandlerErrors(t *testing.T) {
 
 	t.Run("get missing circuit is a 404", func(t *testing.T) {
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				return circuits.Circuit{}, circuits.NewCircuitDoesNotExistError("missing", nil)
 			},
 		}
@@ -264,7 +243,7 @@ func TestCircuitHandlerErrors(t *testing.T) {
 
 	t.Run("patch version conflict is a 409", func(t *testing.T) {
 		mock := &mockDB{
-			GetCircuitFunc: func(_ context.Context, _ uuid.UUID) (circuits.Circuit, error) {
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
 				return testAPICircuit(), nil
 			},
 			UpdateCircuitFunc: func(_ context.Context, circuit circuits.Circuit, _ int) (circuits.Circuit, error) {

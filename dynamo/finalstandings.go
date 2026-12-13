@@ -102,13 +102,13 @@ func finalStandingsFromDynamo(item finalStandingsDynamo) (games.FinalStandings, 
 	return games.FinalStandings{EventID: eventID, Entries: entries}, nil
 }
 
-func (d *DB) GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.FinalStandings, bool, error) {
+func (d *DB) GetFinalStandings(ctx context.Context, eventID uuid.UUID, consistency circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
 	resp, err := d.dynamoClient.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:      aws.String(d.tableName),
-		ConsistentRead: aws.Bool(true),
+		ConsistentRead: aws.Bool(consistency == circuits.Strong),
 		Key: map[string]types.AttributeValue{
 			"PK": &types.AttributeValueMemberS{Value: eventPK(eventID)},
 			"SK": &types.AttributeValueMemberS{Value: finalStandingsSK},
@@ -142,13 +142,13 @@ func (d *DB) GetFinalStandings(ctx context.Context, eventID uuid.UUID) (games.Fi
 // distinctResultCircuitIDs returns the sorted unique circuit IDs among the
 // results, for diagnostics that name every circuit a refused finalize involved.
 func distinctResultCircuitIDs(results []circuits.TeamEventResult) []string {
-	seen := make(map[uuid.UUID]struct{}, len(results))
+	seen := make(map[uuid.UUID]any, len(results))
 	ids := make([]string, 0, len(results))
 	for _, result := range results {
 		if _, ok := seen[result.CircuitID]; ok {
 			continue
 		}
-		seen[result.CircuitID] = struct{}{}
+		seen[result.CircuitID] = nil
 		ids = append(ids, result.CircuitID.String())
 	}
 	slices.Sort(ids)

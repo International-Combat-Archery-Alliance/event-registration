@@ -49,7 +49,7 @@ func TestOfficialReadsUseConsistentEventRead(t *testing.T) {
 			GetEventConsistentFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 				return finalEvent, nil
 			},
-			GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID) (games.FinalStandings, bool, error) {
+			GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID, _ circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 				return final, true, nil
 			},
 		}
@@ -90,7 +90,7 @@ func TestOfficialReadsUseConsistentEventRead(t *testing.T) {
 			ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
 				return []games.Game{game}, nil
 			},
-			GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID) (games.FinalStandings, bool, error) {
+			GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID, _ circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 				return final, true, nil
 			},
 			GetTeamFunc: testTeamNames(),
@@ -122,7 +122,7 @@ func TestFinalizedStandingsUseFrozenSnapshot(t *testing.T) {
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 			return gamesTestEvent(eventID, events.EventPhaseFinalized, -time.Hour), nil
 		},
-		GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID) (games.FinalStandings, bool, error) {
+		GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID, _ circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 			return final, true, nil
 		},
 		ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
@@ -175,7 +175,7 @@ func TestLiveStandingsHaveNoPlacement(t *testing.T) {
 			return confirmedParticipations(eventID, []uuid.UUID{teamA, teamB}), nil
 		},
 		GetTeamFunc: testTeamNames(),
-		GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID) (games.FinalStandings, bool, error) {
+		GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID, _ circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 			t.Fatal("a live standings read must not use the final snapshot")
 			return games.FinalStandings{}, false, nil
 		},
@@ -201,7 +201,7 @@ func TestFinalizedStandingsRequireSnapshot(t *testing.T) {
 		GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
 			return gamesTestEvent(eventID, events.EventPhaseFinalized, -time.Hour), nil
 		},
-		GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID) (games.FinalStandings, bool, error) {
+		GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID, _ circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 			return games.FinalStandings{}, false, nil
 		},
 		ListGamesForEventFunc: func(ctx context.Context, id uuid.UUID) ([]games.Game, error) {
@@ -256,7 +256,7 @@ func TestFinalizedBracketPlacementUsesFrozenSnapshot(t *testing.T) {
 			t.Fatal("finalized bracket placement must not read the seed snapshot")
 			return games.BracketSnapshot{}, false, nil
 		},
-		GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID) (games.FinalStandings, bool, error) {
+		GetFinalStandingsFunc: func(ctx context.Context, id uuid.UUID, _ circuits.ReadConsistency) (games.FinalStandings, bool, error) {
 			return final, true, nil
 		},
 		GetTeamFunc: testTeamNames(),

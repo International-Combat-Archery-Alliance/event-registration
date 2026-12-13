@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/International-Combat-Archery-Alliance/event-registration/teams"
@@ -63,7 +64,7 @@ func TestFinalizeEventCommitsSnapshotAtomically(t *testing.T) {
 	assert.Nil(t, gotEvent.PendingQualifyingWrite)
 	assert.Equal(t, finalized.Version, gotEvent.Version)
 
-	got, ok, err := db.GetFinalStandings(ctx, eventID)
+	got, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, standings, got)
@@ -100,7 +101,7 @@ func TestFinalizeEventStaleVersionLeavesNoSnapshot(t *testing.T) {
 	assert.Equal(t, events.EventPhaseQualifying, after.Phase)
 	assert.Equal(t, 2, after.Version)
 
-	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	_, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	assert.False(t, ok, "a failed finalize writes no snapshot")
 }
@@ -123,7 +124,7 @@ func TestFinalizeEventRejectsWrongExpectedPhase(t *testing.T) {
 	after, err := db.GetEvent(ctx, eventID)
 	require.NoError(t, err)
 	assert.Equal(t, events.EventPhaseQualifying, after.Phase)
-	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	_, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -252,7 +253,7 @@ func TestFinalizedSnapshotSurvivesTeamRename(t *testing.T) {
 	_, err = events.UpdateEvent(ctx, db, db, eventID, body)
 	require.NoError(t, err)
 
-	frozen, ok, err := db.GetFinalStandings(ctx, eventID)
+	frozen, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Len(t, frozen.Entries, 2)
@@ -267,7 +268,7 @@ func TestFinalizedSnapshotSurvivesTeamRename(t *testing.T) {
 	_, err = db.UpdateTeam(ctx, renamed, team.Name, team.Version)
 	require.NoError(t, err)
 
-	afterRename, ok, err := db.GetFinalStandings(ctx, eventID)
+	afterRename, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, frozen, afterRename, "official names and stats are frozen")
@@ -312,7 +313,7 @@ func TestStrictNameFailureLeavesEventUnfinalized(t *testing.T) {
 	after, err := db.GetEvent(ctx, eventID)
 	require.NoError(t, err)
 	assert.Equal(t, events.EventPhaseQualifying, after.Phase)
-	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	_, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -324,7 +325,7 @@ func TestCreateFinalizedEventWritesEmptySnapshot(t *testing.T) {
 	eventID := uuid.New()
 	seedGameEvent(t, ctx, eventID, events.EventPhaseFinalized)
 
-	final, ok, err := db.GetFinalStandings(ctx, eventID)
+	final, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	require.True(t, ok, "the backfill path writes an explicit snapshot")
 	assert.Equal(t, eventID, final.EventID)
@@ -346,7 +347,7 @@ func TestFinalizedBodyUpdateKeepsSnapshot(t *testing.T) {
 	seedGameEvent(t, ctx, eventID, events.EventPhaseQualifying)
 	finalizeEventRow(t, ctx, eventID, events.EventPhaseQualifying, finalStandingsFixture(eventID, uuid.New()))
 
-	frozen, ok, err := db.GetFinalStandings(ctx, eventID)
+	frozen, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	require.True(t, ok)
 
@@ -360,7 +361,7 @@ func TestFinalizedBodyUpdateKeepsSnapshot(t *testing.T) {
 	assert.Equal(t, events.EventPhaseFinalized, updated.Phase)
 	assert.Equal(t, event.Version+1, updated.Version)
 
-	after, ok, err := db.GetFinalStandings(ctx, eventID)
+	after, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, frozen, after, "a body-only patch never rewrites the frozen record")
@@ -442,7 +443,7 @@ func TestFinalizedPlayoffRecordSurvivesLiveInputChanges(t *testing.T) {
 	_, err = events.UpdateEvent(ctx, db, db, eventID, body)
 	require.NoError(t, err)
 
-	frozen, ok, err := db.GetFinalStandings(ctx, eventID)
+	frozen, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Len(t, frozen.Entries, 3)
@@ -465,7 +466,7 @@ func TestFinalizedPlayoffRecordSurvivesLiveInputChanges(t *testing.T) {
 	changed.Version++
 	putGameRows(t, ctx, changed)
 
-	after, ok, err := db.GetFinalStandings(ctx, eventID)
+	after, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, frozen, after, "renames and live game edits cannot rewrite the final record")
@@ -572,7 +573,7 @@ func TestFinalizeRaceWithQualifyingResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, games.GameStatusCompleted, gotResult.Status, "the racing result survives")
 
-	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	_, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	assert.False(t, ok, "a failed finalize writes no snapshot")
 }
@@ -622,7 +623,7 @@ func TestFinalizeRaceWithPlayoffResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, games.GameStatusCompleted, gotResult.Status, "the racing result survives")
 
-	_, ok, err := db.GetFinalStandings(ctx, eventID)
+	_, ok, err := db.GetFinalStandings(ctx, eventID, circuits.Strong)
 	require.NoError(t, err)
 	assert.False(t, ok, "a failed finalize writes no snapshot")
 }

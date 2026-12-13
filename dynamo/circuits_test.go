@@ -52,7 +52,7 @@ func TestCreateAndGetCircuit(t *testing.T) {
 		circuit := testCircuit("New England Circuit", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 		require.NoError(t, db.CreateCircuit(ctx, circuit))
 
-		got, err := db.GetCircuit(ctx, circuit.ID)
+		got, err := db.GetCircuit(ctx, circuit.ID, circuits.Strong)
 		require.NoError(t, err)
 		assert.Equal(t, circuit.ID, got.ID)
 		assert.Equal(t, circuit.Version, got.Version)
@@ -66,7 +66,7 @@ func TestCreateAndGetCircuit(t *testing.T) {
 
 	t.Run("get missing circuit returns not-exist", func(t *testing.T) {
 		resetTable(ctx)
-		_, err := db.GetCircuit(ctx, uuid.New())
+		_, err := db.GetCircuit(ctx, uuid.New(), circuits.Strong)
 		require.Error(t, err)
 		var circuitErr *circuits.Error
 		require.ErrorAs(t, err, &circuitErr)
@@ -107,7 +107,7 @@ func TestUpdateCircuit(t *testing.T) {
 	circuit := testCircuit("Original Circuit", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, db.CreateCircuit(ctx, circuit))
 
-	current, err := db.GetCircuit(ctx, circuit.ID)
+	current, err := db.GetCircuit(ctx, circuit.ID, circuits.Strong)
 	require.NoError(t, err)
 
 	updated := current
@@ -121,7 +121,7 @@ func TestUpdateCircuit(t *testing.T) {
 	assert.Equal(t, circuits.CircuitStatusActive, saved.Status)
 	assert.Equal(t, circuits.PointsPerPosition{1: 50, 2: 25}, saved.DefaultPoints)
 
-	got, err := db.GetCircuit(ctx, circuit.ID)
+	got, err := db.GetCircuit(ctx, circuit.ID, circuits.Strong)
 	require.NoError(t, err)
 	assert.Equal(t, updated.Version, got.Version)
 
@@ -205,7 +205,7 @@ func TestCircuitRowsDoNotPolluteExistingListings(t *testing.T) {
 	assert.Equal(t, circuit.ID, *circuitEvents[0].CircuitID)
 
 	// The circuit detail reads the master only; member events are separate.
-	got, err := db.GetCircuit(ctx, circuit.ID)
+	got, err := db.GetCircuit(ctx, circuit.ID, circuits.Strong)
 	require.NoError(t, err)
 	assert.Equal(t, circuit.ID, got.ID)
 }
@@ -250,7 +250,7 @@ func TestListTeamEventResults(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	results, err := db.ListTeamEventResults(ctx, circuit.ID)
+	results, err := db.ListTeamEventResults(ctx, circuit.ID, circuits.Strong)
 	require.NoError(t, err)
 	require.Len(t, results, 2)
 

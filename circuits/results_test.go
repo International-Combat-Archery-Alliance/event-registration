@@ -22,8 +22,9 @@ func TestTeamEventResultsForEvent(t *testing.T) {
 		DefaultPoints: PointsPerPosition{1: 100, 2: 80},
 	}
 	repo := &mockRepository{
-		getCircuitFunc: func(_ context.Context, id uuid.UUID) (Circuit, error) {
+		getCircuitFunc: func(_ context.Context, id uuid.UUID, consistency ReadConsistency) (Circuit, error) {
 			assert.Equal(t, circuitID, id)
+			assert.Equal(t, Strong, consistency)
 			return circuit, nil
 		},
 	}
@@ -39,7 +40,7 @@ func TestTeamEventResultsForEvent(t *testing.T) {
 	t.Run("no circuit means no results and no circuit read", func(t *testing.T) {
 		read := false
 		unusedRepo := &mockRepository{
-			getCircuitFunc: func(_ context.Context, _ uuid.UUID) (Circuit, error) {
+			getCircuitFunc: func(_ context.Context, _ uuid.UUID, _ ReadConsistency) (Circuit, error) {
 				read = true
 				return Circuit{}, nil
 			},
@@ -93,7 +94,7 @@ func TestTeamEventResultsForEvent(t *testing.T) {
 	t.Run("circuit read errors propagate", func(t *testing.T) {
 		readErr := errors.New("circuit unavailable")
 		failingRepo := &mockRepository{
-			getCircuitFunc: func(_ context.Context, _ uuid.UUID) (Circuit, error) {
+			getCircuitFunc: func(_ context.Context, _ uuid.UUID, _ ReadConsistency) (Circuit, error) {
 				return Circuit{}, readErr
 			},
 		}

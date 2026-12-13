@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/games"
 	"github.com/google/uuid"
@@ -231,7 +232,7 @@ func (a *API) GetEventsV1EventIdBracket(ctx context.Context, request GetEventsV1
 		// eventually consistent and a lagging read must not hide placement. A
 		// qualifying-only finalized event has no champion and stays empty.
 		if len(playoff) > 0 || champion != nil {
-			final, ok, err := a.db.GetFinalStandings(ctx, request.EventId)
+			final, ok, err := a.db.GetFinalStandings(ctx, request.EventId, circuits.Eventual)
 			if err != nil {
 				span.RecordError(err)
 				span.SetStatus(codes.Error, err.Error())
