@@ -1908,8 +1908,8 @@ components:
         imageName:
           type: string
           maxLength: 500
-          description: A file name that exists in the UI assets to use as the logo.
-          example: boston-tournament.jpg
+          description: A URL to the logo image.
+          example: https://assets.icaa.world/boston-tournament.jpg
         media:
           type: array
           maxItems: 50
@@ -2176,8 +2176,8 @@ components:
         imageName:
           type: string
           maxLength: 500
-          description: A file name that exists in the UI assets to use as the circuit logo.
-          example: new-england-circuit.jpg
+          description: A URL to the circuit logo image.
+          example: https://assets.icaa.world/new-england-circuit.jpg
         startDate:
           type: string
           format: date-time
@@ -2262,8 +2262,8 @@ components:
         imageName:
           type: string
           maxLength: 500
-          description: A file name that exists in the UI assets to use as the circuit logo.
-          example: new-england-circuit.jpg
+          description: A URL to the circuit logo image.
+          example: https://assets.icaa.world/new-england-circuit.jpg
         startDate:
           type: string
           format: date-time
@@ -2297,8 +2297,8 @@ components:
         imageName:
           type: string
           maxLength: 500
-          description: New circuit logo. Omit to keep the current logo; an empty string clears it.
-          example: new-england-circuit.jpg
+          description: New circuit logo URL. Omit to keep the current logo; an empty string clears it.
+          example: https://assets.icaa.world/new-england-circuit.jpg
         startDate:
           type: string
           format: date-time
