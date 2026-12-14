@@ -45,8 +45,19 @@ func TestComputeStandings(t *testing.T) {
 				result(eventOne, teamBravo, "Bravo", ptr.Int(2), 80, PointsSourceDefault),
 			},
 			want: []StandingRow{
-				{TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 160, BestPlacement: ptr.Int(1)},
-				{TeamID: teamBravo, TeamName: "Bravo", TotalPoints: 80, BestPlacement: ptr.Int(2)},
+				{
+					TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 160, BestPlacement: ptr.Int(1),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(1), Points: 100},
+						{EventID: eventTwo, Placement: ptr.Int(3), Points: 60},
+					},
+				},
+				{
+					TeamID: teamBravo, TeamName: "Bravo", TotalPoints: 80, BestPlacement: ptr.Int(2),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(2), Points: 80},
+					},
+				},
 			},
 		},
 		{
@@ -57,8 +68,18 @@ func TestComputeStandings(t *testing.T) {
 				result(eventOne, teamBravo, "Bravo", ptr.Int(1), 90, PointsSourceDefault),
 			},
 			want: []StandingRow{
-				{TeamID: teamBravo, TeamName: "Bravo", TotalPoints: 90, BestPlacement: ptr.Int(1)},
-				{TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 90, BestPlacement: ptr.Int(2)},
+				{
+					TeamID: teamBravo, TeamName: "Bravo", TotalPoints: 90, BestPlacement: ptr.Int(1),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(1), Points: 90},
+					},
+				},
+				{
+					TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 90, BestPlacement: ptr.Int(2),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(2), Points: 90},
+					},
+				},
 			},
 		},
 		{
@@ -69,8 +90,18 @@ func TestComputeStandings(t *testing.T) {
 				result(eventOne, teamAlpha, "Alpha", ptr.Int(5), 50, PointsSourceDefault),
 			},
 			want: []StandingRow{
-				{TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 50, BestPlacement: ptr.Int(5)},
-				{TeamID: teamUnplaced, TeamName: "Unplaced", TotalPoints: 50},
+				{
+					TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 50, BestPlacement: ptr.Int(5),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(5), Points: 50},
+					},
+				},
+				{
+					TeamID: teamUnplaced, TeamName: "Unplaced", TotalPoints: 50,
+					Events: []EventPoints{
+						{EventID: eventOne, Points: 50},
+					},
+				},
 			},
 		},
 		{
@@ -81,7 +112,13 @@ func TestComputeStandings(t *testing.T) {
 				result(eventTwo, teamAlpha, "Alpha", ptr.Int(1), 100, PointsSourceDefault),
 			},
 			want: []StandingRow{
-				{TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 170, BestPlacement: ptr.Int(1)},
+				{
+					TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 170, BestPlacement: ptr.Int(1),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(4), Points: 70},
+						{EventID: eventTwo, Placement: ptr.Int(1), Points: 100},
+					},
+				},
 			},
 		},
 		{
@@ -92,7 +129,12 @@ func TestComputeStandings(t *testing.T) {
 				result(orphanEvent, teamBravo, "Bravo", ptr.Int(1), 500, PointsSourceDefault),
 			},
 			want: []StandingRow{
-				{TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 100, BestPlacement: ptr.Int(1)},
+				{
+					TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 100, BestPlacement: ptr.Int(1),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(1), Points: 100},
+					},
+				},
 			},
 		},
 		{
@@ -103,8 +145,18 @@ func TestComputeStandings(t *testing.T) {
 				result(eventOne, teamAlpha, "Tie", ptr.Int(1), 100, PointsSourceDefault),
 			},
 			want: []StandingRow{
-				{TeamID: teamAlpha, TeamName: "Tie", TotalPoints: 100, BestPlacement: ptr.Int(1)},
-				{TeamID: teamCharlie, TeamName: "Tie", TotalPoints: 100, BestPlacement: ptr.Int(1)},
+				{
+					TeamID: teamAlpha, TeamName: "Tie", TotalPoints: 100, BestPlacement: ptr.Int(1),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(1), Points: 100},
+					},
+				},
+				{
+					TeamID: teamCharlie, TeamName: "Tie", TotalPoints: 100, BestPlacement: ptr.Int(1),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(1), Points: 100},
+					},
+				},
 			},
 		},
 		{
@@ -115,7 +167,30 @@ func TestComputeStandings(t *testing.T) {
 				result(eventTwo, teamAlpha, "New Name", ptr.Int(2), 80, PointsSourceDefault),
 			},
 			want: []StandingRow{
-				{TeamID: teamAlpha, TeamName: "New Name", TotalPoints: 180, BestPlacement: ptr.Int(1)},
+				{
+					TeamID: teamAlpha, TeamName: "New Name", TotalPoints: 180, BestPlacement: ptr.Int(1),
+					Events: []EventPoints{
+						{EventID: eventOne, Placement: ptr.Int(1), Points: 100},
+						{EventID: eventTwo, Placement: ptr.Int(2), Points: 80},
+					},
+				},
+			},
+		},
+		{
+			name:    "events follow member event order, not result order",
+			members: []uuid.UUID{eventTwo, eventOne},
+			results: []TeamEventResult{
+				result(eventOne, teamAlpha, "Alpha", ptr.Int(3), 60, PointsSourceDefault),
+				result(eventTwo, teamAlpha, "Alpha", ptr.Int(1), 100, PointsSourceDefault),
+			},
+			want: []StandingRow{
+				{
+					TeamID: teamAlpha, TeamName: "Alpha", TotalPoints: 160, BestPlacement: ptr.Int(1),
+					Events: []EventPoints{
+						{EventID: eventTwo, Placement: ptr.Int(1), Points: 100},
+						{EventID: eventOne, Placement: ptr.Int(3), Points: 60},
+					},
+				},
 			},
 		},
 		{

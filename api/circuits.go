@@ -244,11 +244,20 @@ func (a *API) GetEventsV1CircuitsByIdCircuitIdStandings(ctx context.Context, req
 	rows := circuits.ComputeStandings(memberEventIDs, results)
 	standings := make([]CircuitStanding, 0, len(rows))
 	for _, row := range rows {
+		rowEvents := make([]CircuitStandingEvent, 0, len(row.Events))
+		for _, event := range row.Events {
+			rowEvents = append(rowEvents, CircuitStandingEvent{
+				EventId:   event.EventID,
+				Placement: event.Placement,
+				Points:    event.Points,
+			})
+		}
 		standings = append(standings, CircuitStanding{
 			TeamId:        row.TeamID,
 			TeamName:      row.TeamName,
 			Points:        row.TotalPoints,
 			BestPlacement: row.BestPlacement,
+			Events:        &rowEvents,
 		})
 	}
 
