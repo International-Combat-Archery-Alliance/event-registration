@@ -2220,6 +2220,27 @@ components:
           nullable: true
           description: The team's best finishing position across the circuit's events, or null when it never placed.
           example: 2
+        events:
+          type: array
+          description: Per-event points for this team, ordered by event start time.
+          items:
+            $ref: '#/components/schemas/CircuitStandingEvent'
+    CircuitStandingEvent:
+      type: object
+      required:
+        - eventId
+        - points
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        placement:
+          type: integer
+          nullable: true
+          description: The team's placement at that event, or null when unplaced/DNS.
+        points:
+          type: integer
+          description: Points earned at that event.
     CircuitCreateRequest:
       type: object
       required:

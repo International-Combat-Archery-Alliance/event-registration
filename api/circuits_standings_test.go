@@ -55,8 +55,19 @@ func TestCircuitStandingsHandler(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, GetEventsV1CircuitsByIdCircuitIdStandings200JSONResponse{
 			Standings: []CircuitStanding{
-				{TeamId: teamAlpha, TeamName: "Alpha", Points: 160, BestPlacement: ptr.Int(1)},
-				{TeamId: teamBravo, TeamName: "Bravo", Points: 80, BestPlacement: ptr.Int(2)},
+				{
+					TeamId: teamAlpha, TeamName: "Alpha", Points: 160, BestPlacement: ptr.Int(1),
+					Events: &[]CircuitStandingEvent{
+						{EventId: eventOne, Placement: ptr.Int(1), Points: 100},
+						{EventId: eventTwo, Placement: ptr.Int(3), Points: 60},
+					},
+				},
+				{
+					TeamId: teamBravo, TeamName: "Bravo", Points: 80, BestPlacement: ptr.Int(2),
+					Events: &[]CircuitStandingEvent{
+						{EventId: eventOne, Placement: ptr.Int(2), Points: 80},
+					},
+				},
 			},
 		}, resp)
 	})
