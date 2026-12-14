@@ -21,18 +21,19 @@ var _ circuits.Repository = &DB{}
 // CIRCUIT items (master and contribution rows) carry GSI attributes for the
 // circuit list and team look-back access patterns.
 type circuitDynamo struct {
-	PK          string
-	SK          string
-	GSI1PK      string
-	GSI1SK      string
-	ID          string
-	Version     int
-	Name        string
-	Description string
-	ImageName   *string
-	StartDate   time.Time
-	EndDate     time.Time
-	Status      string
+	PK           string
+	SK           string
+	GSI1PK       string
+	GSI1SK       string
+	ID           string
+	Version      int
+	Name         string
+	Description  string
+	ImageName    *string
+	RulesDocLink *string
+	StartDate    time.Time
+	EndDate      time.Time
+	Status       string
 	// DynamoDB map attribute keys are strings, so placement keys are stored
 	// as decimal strings (see defaultPointsToDynamo/defaultPointsFromDynamo).
 	DefaultPoints map[string]int
@@ -88,6 +89,7 @@ func newCircuitDynamo(circuit circuits.Circuit) circuitDynamo {
 		Name:          circuit.Name,
 		Description:   circuit.Description,
 		ImageName:     circuit.ImageName,
+		RulesDocLink:  circuit.RulesDocLink,
 		StartDate:     circuit.StartDate.UTC(),
 		EndDate:       circuit.EndDate.UTC(),
 		Status:        string(circuit.Status),
@@ -110,6 +112,7 @@ func circuitFromCircuitDynamo(item circuitDynamo) (circuits.Circuit, error) {
 		Name:          item.Name,
 		Description:   item.Description,
 		ImageName:     item.ImageName,
+		RulesDocLink:  item.RulesDocLink,
 		StartDate:     item.StartDate,
 		EndDate:       item.EndDate,
 		Status:        circuits.CircuitStatus(item.Status),

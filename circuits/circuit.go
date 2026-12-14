@@ -48,6 +48,7 @@ type Circuit struct {
 	Name          string
 	Description   string
 	ImageName     *string
+	RulesDocLink  *string
 	StartDate     time.Time
 	EndDate       time.Time
 	Status        CircuitStatus

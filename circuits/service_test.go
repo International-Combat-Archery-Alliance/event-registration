@@ -82,6 +82,24 @@ func TestCreateCircuit(t *testing.T) {
 		assert.Equal(t, &logo, created.ImageName)
 	})
 
+	t.Run("keeps the rules doc link", func(t *testing.T) {
+		var created Circuit
+		repo := &mockRepository{
+			createCircuitFunc: func(_ context.Context, circuit Circuit) error {
+				created = circuit
+				return nil
+			},
+		}
+		circuit := validCircuit()
+		rulesLink := "https://example.com/rules"
+		circuit.RulesDocLink = &rulesLink
+
+		got, err := CreateCircuit(context.Background(), repo, circuit)
+		require.NoError(t, err)
+		assert.Equal(t, &rulesLink, got.RulesDocLink)
+		assert.Equal(t, &rulesLink, created.RulesDocLink)
+	})
+
 	t.Run("invalid circuit is rejected before writing", func(t *testing.T) {
 		called := false
 		repo := &mockRepository{
@@ -167,6 +185,35 @@ func TestUpdateCircuit(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, got.ImageName)
 		assert.Nil(t, written.ImageName)
+	})
+
+	t.Run("sets and clears the rules doc link", func(t *testing.T) {
+		oldLink := "https://example.com/old-rules"
+		newLink := "https://example.com/new-rules"
+		stored := existing
+		stored.RulesDocLink = &oldLink
+		var written Circuit
+		repo := &mockRepository{
+			getCircuitFunc: func(_ context.Context, _ uuid.UUID, _ ReadConsistency) (Circuit, error) {
+				return stored, nil
+			},
+			updateCircuitFunc: func(_ context.Context, circuit Circuit, _ int) (Circuit, error) {
+				written = circuit
+				return circuit, nil
+			},
+		}
+
+		got, err := UpdateCircuit(context.Background(), repo, existingID, CircuitUpdate{Version: 3, RulesDocLink: &newLink})
+		require.NoError(t, err)
+		require.NotNil(t, got.RulesDocLink)
+		assert.Equal(t, newLink, *got.RulesDocLink)
+		assert.Equal(t, &newLink, written.RulesDocLink)
+
+		empty := ""
+		got, err = UpdateCircuit(context.Background(), repo, existingID, CircuitUpdate{Version: 3, RulesDocLink: &empty})
+		require.NoError(t, err)
+		assert.Nil(t, got.RulesDocLink)
+		assert.Nil(t, written.RulesDocLink)
 	})
 
 	t.Run("stale version is a conflict", func(t *testing.T) {
