@@ -76,6 +76,7 @@ func (a *API) PostEventsV1Circuits(ctx context.Context, request PostEventsV1Circ
 	circuit := circuits.Circuit{
 		Name:          request.Body.Name,
 		ImageName:     request.Body.ImageName,
+		RulesDocLink:  request.Body.RulesDocLink,
 		StartDate:     request.Body.StartDate,
 		EndDate:       request.Body.EndDate,
 		DefaultPoints: defaultPoints,
@@ -274,12 +275,13 @@ func (a *API) PatchEventsV1CircuitsByIdCircuitId(ctx context.Context, request Pa
 	defer cancel()
 
 	update := circuits.CircuitUpdate{
-		Version:     request.Body.Version,
-		Name:        request.Body.Name,
-		Description: request.Body.Description,
-		ImageName:   request.Body.ImageName,
-		StartDate:   request.Body.StartDate,
-		EndDate:     request.Body.EndDate,
+		Version:      request.Body.Version,
+		Name:         request.Body.Name,
+		Description:  request.Body.Description,
+		ImageName:    request.Body.ImageName,
+		RulesDocLink: request.Body.RulesDocLink,
+		StartDate:    request.Body.StartDate,
+		EndDate:      request.Body.EndDate,
 	}
 	if request.Body.Status != nil {
 		status, err := apiStatusToCircuitStatus(*request.Body.Status)
@@ -373,6 +375,7 @@ func circuitToApiCircuit(circuit circuits.Circuit) (Circuit, error) {
 		Status:        status,
 		DefaultPoints: circuitPointsToApi(circuit.DefaultPoints),
 		ImageName:     circuit.ImageName,
+		RulesDocLink:  circuit.RulesDocLink,
 	}
 	if circuit.Description != "" {
 		apiCircuit.Description = ptr.String(circuit.Description)

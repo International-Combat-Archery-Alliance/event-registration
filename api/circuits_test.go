@@ -11,6 +11,7 @@ import (
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
+	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -251,6 +252,86 @@ func TestCircuitImageNameRoundTrip(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 		assert.Nil(t, resp.ImageName)
 		assert.NotContains(t, rec.Body.String(), "imageName")
+	})
+}
+
+func TestCircuitRulesDocLinkRoundTrip(t *testing.T) {
+	handler := func(t *testing.T, mock *mockDB) http.Handler {
+		t.Helper()
+		return newCircuitTestHandler(t, mock)
+	}
+	token := generateTestToken("admin@example.com", true)
+
+	t.Run("create maps the rules doc link to the domain and response", func(t *testing.T) {
+		var created circuits.Circuit
+		mock := &mockDB{
+			CreateCircuitFunc: func(_ context.Context, circuit circuits.Circuit) error {
+				created = circuit
+				return nil
+			},
+		}
+		body := `{"name":"Spring Circuit","startDate":"2026-03-01T00:00:00Z","endDate":"2026-10-01T00:00:00Z","defaultPoints":{"1":100},"rulesDocLink":"https://example.com/rules"}`
+		rec := doCircuitRequest(handler(t, mock), http.MethodPost, "/events/v1/circuits", body, token)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotNil(t, created.RulesDocLink)
+		assert.Equal(t, "https://example.com/rules", *created.RulesDocLink)
+
+		assert.Contains(t, rec.Body.String(), `"rulesDocLink":"https://example.com/rules"`)
+		var resp Circuit
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.RulesDocLink)
+		assert.Equal(t, "https://example.com/rules", *resp.RulesDocLink)
+	})
+
+	t.Run("get returns the rules doc link", func(t *testing.T) {
+		circuit := testAPICircuit()
+		circuit.RulesDocLink = ptr.String("https://example.com/rules")
+		mock := &mockDB{
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
+				return circuit, nil
+			},
+			ListEventsForCircuitFunc: func(_ context.Context, _ uuid.UUID) ([]events.Event, error) {
+				return nil, nil
+			},
+		}
+		rec := doCircuitRequest(handler(t, mock), http.MethodGet, "/events/v1/circuits/by-id/"+circuit.ID.String(), "", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"rulesDocLink":"https://example.com/rules"`)
+		var body struct {
+			Circuit Circuit `json:"circuit"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.NotNil(t, body.Circuit.RulesDocLink)
+		assert.Equal(t, "https://example.com/rules", *body.Circuit.RulesDocLink)
+	})
+
+	t.Run("patch sets and clears the rules doc link", func(t *testing.T) {
+		circuit := testAPICircuit()
+		mock := &mockDB{
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
+				return circuit, nil
+			},
+			UpdateCircuitFunc: func(_ context.Context, circuit circuits.Circuit, _ int) (circuits.Circuit, error) {
+				return circuit, nil
+			},
+		}
+		h := handler(t, mock)
+		path := "/events/v1/circuits/by-id/" + circuit.ID.String()
+
+		rec := doCircuitRequest(h, http.MethodPatch, path, `{"version":4,"rulesDocLink":"https://example.com/new-rules"}`, token)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"rulesDocLink":"https://example.com/new-rules"`)
+		var resp Circuit
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.RulesDocLink)
+		assert.Equal(t, "https://example.com/new-rules", *resp.RulesDocLink)
+
+		rec = doCircuitRequest(h, http.MethodPatch, path, `{"version":4,"rulesDocLink":""}`, token)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		resp = Circuit{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Nil(t, resp.RulesDocLink)
+		assert.NotContains(t, rec.Body.String(), "rulesDocLink")
 	})
 }
 
