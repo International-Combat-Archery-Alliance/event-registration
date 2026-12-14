@@ -189,6 +189,83 @@ func TestPostEventsEventIdRegister(t *testing.T) {
 		}
 	})
 
+	t.Run("registration is not open", func(t *testing.T) {
+		future := time.Now().Add(time.Hour)
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{
+					RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_INDIVIDUAL, Price: money.New(5500, "USD")}},
+					RegistrationCloseTime: time.Now().Add(2 * time.Hour),
+					RegistrationOpenTime:  &future,
+				}, nil
+			},
+		}
+		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManagerReg{}, func(context.Context) error { return nil })
+		reg := Registration{}
+		indivReg := IndividualRegistration{
+			HomeCity:   "test city",
+			Email:      types.Email("test@test.com"),
+			PlayerInfo: PlayerInfo{FirstName: "first", LastName: "last"},
+			Experience: Novice,
+		}
+		reg.FromIndividualRegistration(indivReg)
+
+		req := PostEventsV1EventIdRegisterRequestObject{
+			EventId: uuid.New(),
+			Body:    &reg,
+		}
+
+		resp, err := api.PostEventsV1EventIdRegister(ctxWithLogger(context.Background(), noopLogger), req)
+		assert.NoError(t, err)
+
+		switch r := resp.(type) {
+		case PostEventsV1EventIdRegister403JSONResponse:
+			assert.Equal(t, RegistrationNotOpen, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
+	t.Run("registration with payment is not open", func(t *testing.T) {
+		future := time.Now().Add(time.Hour)
+		mock := &mockDB{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{
+					RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_INDIVIDUAL, Price: money.New(5500, "USD")}},
+					RegistrationCloseTime: time.Now().Add(2 * time.Hour),
+					RegistrationOpenTime:  &future,
+				}, nil
+			},
+		}
+		api := NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManagerReg{}, func(context.Context) error { return nil })
+		reg := Registration{}
+		indivReg := IndividualRegistration{
+			HomeCity:   "test city",
+			Email:      types.Email("test@test.com"),
+			PlayerInfo: PlayerInfo{FirstName: "first", LastName: "last"},
+			Experience: Novice,
+		}
+		require.NoError(t, reg.FromIndividualRegistration(indivReg))
+
+		req := PostEventsV1EventIdRegistrationsRequestObject{
+			EventId: uuid.New(),
+			Params: PostEventsV1EventIdRegistrationsParams{
+				CfTurnstileResponse: "valid-token",
+			},
+			Body: &reg,
+		}
+
+		resp, err := api.PostEventsV1EventIdRegistrations(ctxWithLogger(context.Background(), noopLogger), req)
+		assert.NoError(t, err)
+
+		switch r := resp.(type) {
+		case PostEventsV1EventIdRegistrations403JSONResponse:
+			assert.Equal(t, RegistrationNotOpen, r.Code)
+		default:
+			t.Fatalf("unexpected response type: %T", resp)
+		}
+	})
+
 	t.Run("internal server error on attempt registration", func(t *testing.T) {
 		mock := &mockDB{
 			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {

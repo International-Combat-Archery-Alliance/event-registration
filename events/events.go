@@ -30,6 +30,7 @@ type Event struct {
 	StartTime             time.Time
 	EndTime               time.Time
 	RegistrationCloseTime time.Time
+	RegistrationOpenTime  *time.Time
 	RegistrationOptions   []EventRegistrationOption
 	AllowedTeamSizeRange  Range
 	NumTeams              int
@@ -325,6 +326,7 @@ func UpdateEvent(ctx context.Context, repo Repository, circuitRepo circuits.Repo
 		TimeZone:              event.TimeZone,
 		EventLocation:         event.EventLocation,
 		RegistrationCloseTime: event.RegistrationCloseTime,
+		RegistrationOpenTime:  event.RegistrationOpenTime,
 		RegistrationOptions:   event.RegistrationOptions,
 		AllowedTeamSizeRange:  event.AllowedTeamSizeRange,
 		NumTeams:              existingEvent.NumTeams,

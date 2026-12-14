@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/events"
+	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
 	"github.com/International-Combat-Archery-Alliance/payments"
 	"github.com/Rhymond/go-money"
 	"github.com/google/uuid"
@@ -233,6 +234,32 @@ func TestAttemptRegistration(t *testing.T) {
 		assert.Equal(t, REASON_TEAM_SIZE_NOT_ALLOWED, registrationErr.Reason)
 	})
 
+	t.Run("registration not open", func(t *testing.T) {
+		future := time.Now().Add(time.Hour)
+		eventRepo := &mockEventRepository{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return events.Event{
+					ID:                    id,
+					Version:               1,
+					RegistrationCloseTime: time.Now().Add(2 * time.Hour),
+					RegistrationOpenTime:  &future,
+					RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_INDIVIDUAL, Price: money.New(5000, "USD")}},
+				}, nil
+			},
+		}
+		registrationRepo := &mockRegistrationRepository{}
+		registrationRequest := &IndividualRegistration{
+			EventID:      uuid.New(),
+			RegisteredAt: time.Now(),
+		}
+
+		_, _, err := AttemptRegistration(context.Background(), registrationRequest, eventRepo, registrationRepo)
+		assert.Error(t, err)
+		var registrationErr *Error
+		assert.True(t, errors.As(err, &registrationErr))
+		assert.Equal(t, REASON_REGISTRATION_NOT_OPEN, registrationErr.Reason)
+	})
+
 	t.Run("unknown registration type", func(t *testing.T) {
 		eventID := uuid.New()
 		event := events.Event{
@@ -344,6 +371,23 @@ func TestRegisterIndividualAsFreeAgent(t *testing.T) {
 		assert.True(t, errors.As(err, &registrationErr))
 		assert.Equal(t, REASON_REGISTRATION_IS_CLOSED, registrationErr.Reason)
 	})
+
+	t.Run("registration not open", func(t *testing.T) {
+		event := &events.Event{
+			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_INDIVIDUAL}},
+			RegistrationCloseTime: time.Now().Add(2 * time.Hour),
+			RegistrationOpenTime:  ptr.To(time.Now().Add(time.Hour)),
+		}
+		reg := &IndividualRegistration{
+			RegisteredAt: time.Now(),
+		}
+
+		err := registerIndividualAsFreeAgent(event, reg)
+		assert.Error(t, err)
+		var registrationErr *Error
+		assert.True(t, errors.As(err, &registrationErr))
+		assert.Equal(t, REASON_REGISTRATION_NOT_OPEN, registrationErr.Reason)
+	})
 }
 
 func TestRegisterTeam(t *testing.T) {
@@ -425,6 +469,82 @@ func TestRegisterTeam(t *testing.T) {
 		assert.True(t, errors.As(err, &registrationErr))
 		assert.Equal(t, REASON_REGISTRATION_IS_CLOSED, registrationErr.Reason)
 	})
+
+	t.Run("registration not open", func(t *testing.T) {
+		event := &events.Event{
+			RegistrationOptions:   []events.EventRegistrationOption{{RegType: events.BY_TEAM}},
+			AllowedTeamSizeRange:  events.Range{Min: 1, Max: 5},
+			RegistrationCloseTime: time.Now().Add(2 * time.Hour),
+			RegistrationOpenTime:  ptr.To(time.Now().Add(time.Hour)),
+		}
+		reg := &TeamRegistration{
+			RegisteredAt: time.Now(),
+			Players:      []PlayerInfo{{}},
+		}
+
+		err := registerTeam(event, reg)
+		assert.Error(t, err)
+		var registrationErr *Error
+		assert.True(t, errors.As(err, &registrationErr))
+		assert.Equal(t, REASON_REGISTRATION_NOT_OPEN, registrationErr.Reason)
+	})
+}
+
+func TestAttemptRegistrationOpenTime(t *testing.T) {
+	future := time.Now().Add(time.Hour)
+	past := time.Now().Add(-time.Hour)
+	closeTime := time.Now().Add(2 * time.Hour)
+
+	tests := []struct {
+		name    string
+		opensAt *time.Time
+		wantErr ErrorReason
+	}{
+		{name: "omitted open time opens immediately", opensAt: nil},
+		{name: "past open time is open", opensAt: &past},
+		{name: "future open time is not open", opensAt: &future, wantErr: REASON_REGISTRATION_NOT_OPEN},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eventID := uuid.New()
+			event := events.Event{
+				ID:                    eventID,
+				Version:               1,
+				RegistrationCloseTime: closeTime,
+				RegistrationOpenTime:  tt.opensAt,
+				RegistrationOptions: []events.EventRegistrationOption{{
+					RegType: events.BY_INDIVIDUAL,
+					Price:   money.New(5000, "USD"),
+				}},
+			}
+			eventRepo := &mockEventRepository{
+				GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+					return event, nil
+				},
+			}
+			registrationRepo := &mockRegistrationRepository{
+				CreateRegistrationFunc: func(ctx context.Context, registration Registration, evt events.Event) error {
+					return nil
+				},
+			}
+			registrationRequest := &IndividualRegistration{
+				EventID:      eventID,
+				RegisteredAt: time.Now(),
+			}
+
+			_, _, err := AttemptRegistration(context.Background(), registrationRequest, eventRepo, registrationRepo)
+
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Error(t, err)
+			var registrationErr *Error
+			assert.True(t, errors.As(err, &registrationErr))
+			assert.Equal(t, tt.wantErr, registrationErr.Reason)
+		})
+	}
 }
 
 type mockCheckoutManager struct {
@@ -611,6 +731,41 @@ func TestRegisterWithPayment(t *testing.T) {
 		var registrationErr *Error
 		assert.True(t, errors.As(err, &registrationErr))
 		assert.Equal(t, REASON_FAILED_TO_CREATE_CHECKOUT, registrationErr.Reason)
+	})
+
+	t.Run("registration not open", func(t *testing.T) {
+		eventID := uuid.New()
+		future := time.Now().Add(time.Hour)
+		event := events.Event{
+			ID:                    eventID,
+			Name:                  "Future Event",
+			Version:               1,
+			RegistrationCloseTime: time.Now().Add(2 * time.Hour),
+			RegistrationOpenTime:  &future,
+			RegistrationOptions: []events.EventRegistrationOption{{
+				RegType: events.BY_INDIVIDUAL,
+				Price:   money.New(5000, "USD"),
+			}},
+		}
+		eventRepo := &mockEventRepository{
+			GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+				return event, nil
+			},
+		}
+		registrationRepo := &mockRegistrationRepository{}
+		checkoutManager := &mockCheckoutManager{}
+		registrationRequest := &IndividualRegistration{
+			EventID:      eventID,
+			Email:        "test@example.com",
+			RegisteredAt: time.Now(),
+		}
+
+		_, _, _, _, err := RegisterWithPayment(context.Background(), registrationRequest, eventRepo, registrationRepo, checkoutManager, "https://return.url")
+
+		assert.Error(t, err)
+		var registrationErr *Error
+		assert.True(t, errors.As(err, &registrationErr))
+		assert.Equal(t, REASON_REGISTRATION_NOT_OPEN, registrationErr.Reason)
 	})
 
 	t.Run("unknown registration type", func(t *testing.T) {

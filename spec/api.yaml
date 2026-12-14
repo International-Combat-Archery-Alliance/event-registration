@@ -1862,6 +1862,12 @@ components:
           type: string
           format: date-time
           example: "2025-08-17T23:59:59.000Z"
+        registrationOpenTime:
+          type: string
+          format: date-time
+          nullable: true
+          description: When sign-ups open. Omit or null to open immediately.
+          example: "2025-08-01T12:00:00.000Z"
         registrationOptions:
           type: array
           minItems: 1
@@ -3159,6 +3165,7 @@ components:
         - AlreadyExists
         - Conflict
         - RegistrationClosed
+        - RegistrationNotOpen
         - RegistrationUnpaid
         - InputValidationError
         - AuthError

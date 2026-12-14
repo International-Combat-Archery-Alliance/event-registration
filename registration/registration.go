@@ -405,6 +405,10 @@ func registerIndividualAsFreeAgent(event *events.Event, reg *IndividualRegistrat
 		return NewNotAllowedToSignUpAsTypeError(events.BY_INDIVIDUAL)
 	}
 
+	if event.RegistrationOpenTime != nil && reg.RegisteredAt.Before(*event.RegistrationOpenTime) {
+		return NewRegistrationNotOpenError(*event.RegistrationOpenTime)
+	}
+
 	if reg.RegisteredAt.After(event.RegistrationCloseTime) {
 		return NewRegistrationIsClosedError(event.RegistrationCloseTime)
 	}
@@ -421,6 +425,10 @@ func unregisterIndividualFromEvent(event *events.Event) {
 func registerTeam(event *events.Event, reg *TeamRegistration) error {
 	if !slices.ContainsFunc(event.RegistrationOptions, func(v events.EventRegistrationOption) bool { return v.RegType == events.BY_TEAM }) {
 		return NewNotAllowedToSignUpAsTypeError(events.BY_TEAM)
+	}
+
+	if event.RegistrationOpenTime != nil && reg.RegisteredAt.Before(*event.RegistrationOpenTime) {
+		return NewRegistrationNotOpenError(*event.RegistrationOpenTime)
 	}
 
 	if reg.RegisteredAt.After(event.RegistrationCloseTime) {

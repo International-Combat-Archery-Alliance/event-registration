@@ -39,6 +39,7 @@ type eventDynamo struct {
 	StartTime                time.Time
 	EndTime                  time.Time
 	RegistrationCloseTime    time.Time
+	RegistrationOpenTime     *time.Time
 	RegistrationOptions      []eventRegistrationOptionDynamo
 	AllowedTeamSizeRange     events.Range
 	NumTeams                 int
@@ -92,6 +93,22 @@ func eventSK(id uuid.UUID) string {
 	return fmt.Sprintf("%s#%s", eventEntityName, id)
 }
 
+func nullableTimeToUTC(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
+}
+
+func nullableTimeInZone(t *time.Time, loc *time.Location) *time.Time {
+	if t == nil {
+		return nil
+	}
+	inZone := t.In(loc)
+	return &inZone
+}
+
 func newEventDynamo(event events.Event) eventDynamo {
 	var timeZoneStr *string
 	if event.TimeZone != nil {
@@ -131,6 +148,7 @@ func newEventDynamo(event events.Event) eventDynamo {
 		StartTime:             event.StartTime.UTC(),
 		EndTime:               event.EndTime.UTC(),
 		RegistrationCloseTime: event.RegistrationCloseTime.UTC(),
+		RegistrationOpenTime:  nullableTimeToUTC(event.RegistrationOpenTime),
 		RegistrationOptions: slices.Map(event.RegistrationOptions, func(o events.EventRegistrationOption) eventRegistrationOptionDynamo {
 			return eventRegOptionToDynamo(o)
 		}),
@@ -251,6 +269,7 @@ func eventFromEventDynamo(event eventDynamo) events.Event {
 		StartTime:             event.StartTime.In(timeZone),
 		EndTime:               event.EndTime.In(timeZone),
 		RegistrationCloseTime: event.RegistrationCloseTime.In(timeZone),
+		RegistrationOpenTime:  nullableTimeInZone(event.RegistrationOpenTime, timeZone),
 		RegistrationOptions: slices.Map(event.RegistrationOptions, func(o eventRegistrationOptionDynamo) events.EventRegistrationOption {
 			return dynamoEventRegOptionToEventRegOption(o)
 		}),

@@ -82,6 +82,11 @@ func (a *API) PostEventsV1EventIdRegistrations(ctx context.Context, request Post
 					Code:    RegistrationClosed,
 					Message: "Registration has closed for this event",
 				}, nil
+			case registration.REASON_REGISTRATION_NOT_OPEN:
+				return PostEventsV1EventIdRegistrations403JSONResponse{
+					Code:    RegistrationNotOpen,
+					Message: "Registration has not opened yet for this event",
+				}, nil
 			case registration.REASON_REGISTRATION_ALREADY_EXISTS:
 				return PostEventsV1EventIdRegistrations409JSONResponse{
 					Code:    AlreadyExists,
@@ -172,6 +177,11 @@ func (a *API) PostEventsV1EventIdRegister(ctx context.Context, request PostEvent
 				return PostEventsV1EventIdRegister403JSONResponse{
 					Code:    RegistrationClosed,
 					Message: "Registration has closed for this event",
+				}, nil
+			case registration.REASON_REGISTRATION_NOT_OPEN:
+				return PostEventsV1EventIdRegister403JSONResponse{
+					Code:    RegistrationNotOpen,
+					Message: "Registration has not opened yet for this event",
 				}, nil
 			case registration.REASON_REGISTRATION_ALREADY_EXISTS:
 				return PostEventsV1EventIdRegister409JSONResponse{

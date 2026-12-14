@@ -775,6 +775,129 @@ func TestTimeZoneHandling(t *testing.T) {
 	})
 }
 
+func TestEventRegistrationOpenTimeRoundTrip(t *testing.T) {
+	openTime := time.Date(2025, 8, 1, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
+
+	tests := []struct {
+		name     string
+		openTime *time.Time
+	}{
+		{name: "set", openTime: &openTime},
+		{name: "null", openTime: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Run("create", func(t *testing.T) {
+				var created events.Event
+				mock := &mockDB{
+					CreateEventFunc: func(ctx context.Context, event events.Event) error {
+						created = event
+						return nil
+					},
+				}
+				api := newEventsTestAPI(mock, LOCAL)
+
+				reqBody := PostEventsV1JSONRequestBody{
+					Name:                  "Open Time Event",
+					TimeZone:              ptr.String("America/New_York"),
+					StartTime:             now,
+					EndTime:               now.Add(time.Hour),
+					RegistrationCloseTime: now.Add(2 * time.Hour),
+					RegistrationOpenTime:  tt.openTime,
+					RegistrationOptions:   []EventRegistrationOption{{RegistrationType: ByIndividual, Price: Money{Amount: 5000, Currency: "USD"}}},
+				}
+
+				resp, err := api.PostEventsV1(ctxWithLogger(context.Background(), noopLogger), PostEventsV1RequestObject{Body: &reqBody})
+				require.NoError(t, err)
+
+				assert.Equal(t, tt.openTime, created.RegistrationOpenTime)
+
+				r, ok := resp.(PostEventsV1200JSONResponse)
+				require.True(t, ok, "unexpected response type: %T", resp)
+				assert.Equal(t, tt.openTime, r.RegistrationOpenTime)
+			})
+
+			t.Run("update", func(t *testing.T) {
+				eventID := uuid.New()
+				var updated events.Event
+				mock := &mockDB{
+					GetEventFunc: func(ctx context.Context, id uuid.UUID) (events.Event, error) {
+						return events.Event{
+							ID:                   eventID,
+							Version:              1,
+							Name:                 "Original Event",
+							RegistrationOpenTime: &openTime,
+						}, nil
+					},
+					UpdateEventFunc: func(ctx context.Context, event events.Event) error {
+						updated = event
+						return nil
+					},
+				}
+				api := newEventsTestAPI(mock, LOCAL)
+
+				reqBody := Event{
+					Name:                  "Updated Event",
+					TimeZone:              ptr.String("America/New_York"),
+					StartTime:             now,
+					EndTime:               now.Add(time.Hour),
+					RegistrationCloseTime: now.Add(2 * time.Hour),
+					RegistrationOpenTime:  tt.openTime,
+					Location: Location{
+						Name: "Venue",
+						Address: Address{
+							Street:     "123 Main St",
+							City:       "Anytown",
+							State:      "CA",
+							PostalCode: "90210",
+							Country:    "USA",
+						},
+					},
+					RegistrationOptions:  []EventRegistrationOption{{RegistrationType: ByIndividual, Price: Money{Amount: 5000, Currency: "USD"}}},
+					AllowedTeamSizeRange: Range{Min: 1, Max: 5},
+					SignUpStats:          &SignUpStats{},
+				}
+
+				resp, err := api.PatchEventsV1Id(ctxWithLogger(context.Background(), noopLogger), PatchEventsV1IdRequestObject{Id: eventID, Body: &reqBody})
+				require.NoError(t, err)
+
+				assert.Equal(t, tt.openTime, updated.RegistrationOpenTime)
+
+				r, ok := resp.(PatchEventsV1Id200JSONResponse)
+				require.True(t, ok, "unexpected response type: %T", resp)
+				assert.Equal(t, tt.openTime, r.Event.RegistrationOpenTime)
+			})
+
+			t.Run("get", func(t *testing.T) {
+				mock := &mockDB{
+					GetEventsFunc: func(ctx context.Context, limit int32, cursor *string) (events.GetEventsResponse, error) {
+						return events.GetEventsResponse{
+							Data: []events.Event{{
+								ID:                   uuid.New(),
+								Name:                 "Open Time Event",
+								RegistrationOpenTime: tt.openTime,
+							}},
+						}, nil
+					},
+				}
+				api := newEventsTestAPI(mock, LOCAL)
+
+				resp, err := api.GetEventsV1(ctxWithLogger(context.Background(), noopLogger), GetEventsV1RequestObject{
+					Params: GetEventsV1Params{Limit: ptr.Int(10)},
+				})
+				require.NoError(t, err)
+
+				r, ok := resp.(GetEventsV1200JSONResponse)
+				require.True(t, ok, "unexpected response type: %T", resp)
+				require.Len(t, r.Data, 1)
+				assert.Equal(t, tt.openTime, r.Data[0].RegistrationOpenTime)
+			})
+		})
+	}
+}
+
 func newEventsTestAPI(db DB, env Environment) *API {
 	return NewAPI(db, noopLogger, env, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
 }
