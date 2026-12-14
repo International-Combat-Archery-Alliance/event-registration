@@ -25,7 +25,6 @@ func testAPICircuit() circuits.Circuit {
 		Description:   "A regional series.",
 		StartDate:     time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
 		EndDate:       time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
-		Status:        circuits.CircuitStatusActive,
 		DefaultPoints: circuits.PointsPerPosition{1: 100, 2: 80},
 	}
 }
@@ -150,7 +149,6 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 		rec := postCircuit(t, newHandler(t, mock), createBody)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, "Spring Circuit", created.Name)
-		assert.Equal(t, circuits.CircuitStatusPlanned, created.Status)
 		assert.Equal(t, circuits.PointsPerPosition{1: 100, 2: 80}, created.DefaultPoints)
 	})
 
@@ -202,6 +200,74 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 	})
+}
+
+func TestCircuitStatusDerived(t *testing.T) {
+	circuit := testAPICircuit()
+	eventWithPhase := func(phase events.EventPhase) events.Event {
+		e := testAPICircuitEvent(circuit.ID)
+		e.Phase = phase
+		return e
+	}
+
+	tests := []struct {
+		name       string
+		events     []events.Event
+		wantStatus CircuitStatus
+	}{
+		{
+			name:       "no events is PLANNED",
+			events:     nil,
+			wantStatus: CircuitStatusPLANNED,
+		},
+		{
+			name: "any unfinalized event is ACTIVE",
+			events: []events.Event{
+				eventWithPhase(events.EventPhaseSetup),
+				eventWithPhase(events.EventPhaseQualifying),
+				eventWithPhase(events.EventPhaseFinalized),
+			},
+			wantStatus: CircuitStatusACTIVE,
+		},
+		{
+			name: "empty phase normalizes to setup and is ACTIVE",
+			events: []events.Event{
+				eventWithPhase(""),
+				eventWithPhase(events.EventPhaseFinalized),
+			},
+			wantStatus: CircuitStatusACTIVE,
+		},
+		{
+			name: "all events finalized is COMPLETED",
+			events: []events.Event{
+				eventWithPhase(events.EventPhaseFinalized),
+				eventWithPhase(events.EventPhaseFinalized),
+			},
+			wantStatus: CircuitStatusCOMPLETED,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &mockDB{
+				GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
+					return circuit, nil
+				},
+				ListEventsForCircuitFunc: func(_ context.Context, circuitID uuid.UUID) ([]events.Event, error) {
+					assert.Equal(t, circuit.ID, circuitID)
+					return tt.events, nil
+				},
+			}
+			rec := doCircuitRequest(newCircuitTestHandler(t, mock), http.MethodGet, "/events/v1/circuits/by-id/"+circuit.ID.String(), "", "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			var body struct {
+				Circuit Circuit `json:"circuit"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			assert.Equal(t, tt.wantStatus, body.Circuit.Status)
+		})
+	}
 }
 
 func TestCircuitImageNameRoundTrip(t *testing.T) {

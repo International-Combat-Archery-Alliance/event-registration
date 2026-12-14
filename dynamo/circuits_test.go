@@ -26,7 +26,6 @@ func testCircuit(name string, startDate time.Time) circuits.Circuit {
 		Description:   "A test circuit.",
 		StartDate:     startDate.UTC(),
 		EndDate:       startDate.Add(30 * 24 * time.Hour).UTC(),
-		Status:        circuits.CircuitStatusPlanned,
 		DefaultPoints: circuits.PointsPerPosition{1: 100, 2: 80, 3: 60},
 	}
 }
@@ -66,7 +65,6 @@ func TestCreateAndGetCircuit(t *testing.T) {
 		assert.Equal(t, circuit.RulesDocLink, got.RulesDocLink)
 		assert.True(t, circuit.StartDate.Equal(got.StartDate))
 		assert.True(t, circuit.EndDate.Equal(got.EndDate))
-		assert.Equal(t, circuit.Status, got.Status)
 		assert.Equal(t, circuit.DefaultPoints, got.DefaultPoints)
 	})
 
@@ -118,7 +116,6 @@ func TestUpdateCircuit(t *testing.T) {
 
 	updated := current
 	updated.Name = "Updated Circuit"
-	updated.Status = circuits.CircuitStatusActive
 	updated.DefaultPoints = circuits.PointsPerPosition{1: 50, 2: 25}
 	imageName := "updated-circuit.jpg"
 	updated.ImageName = &imageName
@@ -128,7 +125,6 @@ func TestUpdateCircuit(t *testing.T) {
 	saved, err := db.UpdateCircuit(ctx, updated, current.Version)
 	require.NoError(t, err)
 	assert.Equal(t, "Updated Circuit", saved.Name)
-	assert.Equal(t, circuits.CircuitStatusActive, saved.Status)
 	assert.Equal(t, circuits.PointsPerPosition{1: 50, 2: 25}, saved.DefaultPoints)
 	assert.Equal(t, &imageName, saved.ImageName)
 	assert.Equal(t, &rulesDocLink, saved.RulesDocLink)

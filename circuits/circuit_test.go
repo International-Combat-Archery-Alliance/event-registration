@@ -18,7 +18,6 @@ func validCircuit() Circuit {
 		Description:   "A regional circuit.",
 		StartDate:     time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
 		EndDate:       time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
-		Status:        CircuitStatusPlanned,
 		DefaultPoints: PointsPerPosition{1: 100, 2: 80, 3: 60},
 	}
 }
@@ -47,12 +46,6 @@ func TestCircuitValidate(t *testing.T) {
 		require.Error(t, circuit.Validate())
 
 		circuit.StartDate = circuit.EndDate.Add(time.Second)
-		require.Error(t, circuit.Validate())
-	})
-
-	t.Run("status must be known", func(t *testing.T) {
-		circuit := validCircuit()
-		circuit.Status = CircuitStatus("ARCHIVED")
 		require.Error(t, circuit.Validate())
 	})
 

@@ -41,7 +41,7 @@ func (m *mockRepository) ListTeamEventResults(ctx context.Context, circuitID uui
 }
 
 func TestCreateCircuit(t *testing.T) {
-	t.Run("assigns identity, version, and default status", func(t *testing.T) {
+	t.Run("assigns identity and version", func(t *testing.T) {
 		var created Circuit
 		repo := &mockRepository{
 			createCircuitFunc: func(_ context.Context, circuit Circuit) error {
@@ -53,13 +53,11 @@ func TestCreateCircuit(t *testing.T) {
 		circuit.ID = uuid.Nil
 		circuit.Version = 0
 		circuit.Name = "  New England Circuit  "
-		circuit.Status = ""
 
 		got, err := CreateCircuit(context.Background(), repo, circuit)
 		require.NoError(t, err)
 		assert.NotEqual(t, uuid.Nil, got.ID)
 		assert.Equal(t, 1, got.Version)
-		assert.Equal(t, CircuitStatusPlanned, got.Status)
 		assert.Equal(t, "New England Circuit", got.Name)
 		assert.Equal(t, got, created)
 	})
@@ -140,18 +138,15 @@ func TestUpdateCircuit(t *testing.T) {
 			},
 		}
 		name := "  Updated Circuit  "
-		status := CircuitStatusActive
 		points := PointsPerPosition{1: 50, 2: 25}
 
 		got, err := UpdateCircuit(context.Background(), repo, existingID, CircuitUpdate{
 			Version:       3,
 			Name:          &name,
-			Status:        &status,
 			DefaultPoints: &points,
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "Updated Circuit", got.Name)
-		assert.Equal(t, CircuitStatusActive, got.Status)
 		assert.Equal(t, points, got.DefaultPoints)
 		assert.Equal(t, 4, got.Version)
 		assert.Equal(t, 3, expectedVersion)
