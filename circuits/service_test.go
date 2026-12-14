@@ -64,6 +64,24 @@ func TestCreateCircuit(t *testing.T) {
 		assert.Equal(t, got, created)
 	})
 
+	t.Run("keeps the image name", func(t *testing.T) {
+		var created Circuit
+		repo := &mockRepository{
+			createCircuitFunc: func(_ context.Context, circuit Circuit) error {
+				created = circuit
+				return nil
+			},
+		}
+		circuit := validCircuit()
+		logo := "circuit-logo.jpg"
+		circuit.ImageName = &logo
+
+		got, err := CreateCircuit(context.Background(), repo, circuit)
+		require.NoError(t, err)
+		assert.Equal(t, &logo, got.ImageName)
+		assert.Equal(t, &logo, created.ImageName)
+	})
+
 	t.Run("invalid circuit is rejected before writing", func(t *testing.T) {
 		called := false
 		repo := &mockRepository{
@@ -120,6 +138,35 @@ func TestUpdateCircuit(t *testing.T) {
 		assert.Equal(t, 4, got.Version)
 		assert.Equal(t, 3, expectedVersion)
 		assert.Equal(t, got, written)
+	})
+
+	t.Run("sets and clears the image name", func(t *testing.T) {
+		oldLogo := "old-logo.jpg"
+		newLogo := "new-logo.jpg"
+		stored := existing
+		stored.ImageName = &oldLogo
+		var written Circuit
+		repo := &mockRepository{
+			getCircuitFunc: func(_ context.Context, _ uuid.UUID, _ ReadConsistency) (Circuit, error) {
+				return stored, nil
+			},
+			updateCircuitFunc: func(_ context.Context, circuit Circuit, _ int) (Circuit, error) {
+				written = circuit
+				return circuit, nil
+			},
+		}
+
+		got, err := UpdateCircuit(context.Background(), repo, existingID, CircuitUpdate{Version: 3, ImageName: &newLogo})
+		require.NoError(t, err)
+		require.NotNil(t, got.ImageName)
+		assert.Equal(t, newLogo, *got.ImageName)
+		assert.Equal(t, &newLogo, written.ImageName)
+
+		empty := ""
+		got, err = UpdateCircuit(context.Background(), repo, existingID, CircuitUpdate{Version: 3, ImageName: &empty})
+		require.NoError(t, err)
+		assert.Nil(t, got.ImageName)
+		assert.Nil(t, written.ImageName)
 	})
 
 	t.Run("stale version is a conflict", func(t *testing.T) {
