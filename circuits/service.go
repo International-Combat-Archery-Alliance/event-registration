@@ -14,6 +14,7 @@ type CircuitUpdate struct {
 	Version       int
 	Name          *string
 	Description   *string
+	ImageName     *string
 	StartDate     *time.Time
 	EndDate       *time.Time
 	Status        *CircuitStatus
@@ -55,6 +56,13 @@ func UpdateCircuit(ctx context.Context, repo Repository, id uuid.UUID, update Ci
 	}
 	if update.Description != nil {
 		updated.Description = *update.Description
+	}
+	if update.ImageName != nil {
+		if *update.ImageName == "" {
+			updated.ImageName = nil
+		} else {
+			updated.ImageName = update.ImageName
+		}
 	}
 	if update.StartDate != nil {
 		updated.StartDate = *update.StartDate
