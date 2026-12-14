@@ -25,7 +25,6 @@ func testAPICircuit() circuits.Circuit {
 		Description:   "A regional series.",
 		StartDate:     time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
 		EndDate:       time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
-		Status:        circuits.CircuitStatusActive,
 		DefaultPoints: circuits.PointsPerPosition{1: 100, 2: 80},
 	}
 }
@@ -150,7 +149,6 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 		rec := postCircuit(t, newHandler(t, mock), createBody)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, "Spring Circuit", created.Name)
-		assert.Equal(t, circuits.CircuitStatusPlanned, created.Status)
 		assert.Equal(t, circuits.PointsPerPosition{1: 100, 2: 80}, created.DefaultPoints)
 	})
 
@@ -202,6 +200,51 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 	})
+}
+
+func TestCircuitStatusDerived(t *testing.T) {
+	now := time.Now()
+	withDates := func(start, end time.Time) circuits.Circuit {
+		c := testAPICircuit()
+		c.StartDate = start
+		c.EndDate = end
+		return c
+	}
+
+	tests := []struct {
+		name       string
+		circuit    circuits.Circuit
+		wantStatus CircuitStatus
+	}{
+		{
+			name:       "before start is PLANNED",
+			circuit:    withDates(now.Add(24*time.Hour), now.Add(48*time.Hour)),
+			wantStatus: CircuitStatusPLANNED,
+		},
+		{
+			name:       "between start and end is ACTIVE",
+			circuit:    withDates(now.Add(-24*time.Hour), now.Add(24*time.Hour)),
+			wantStatus: CircuitStatusACTIVE,
+		},
+		{
+			name:       "after end is COMPLETED",
+			circuit:    withDates(now.Add(-48*time.Hour), now.Add(-24*time.Hour)),
+			wantStatus: CircuitStatusCOMPLETED,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := circuitToApiCircuit(tt.circuit)
+			assert.Equal(t, tt.wantStatus, resp.Status)
+			assert.Equal(t, tt.circuit.Name, resp.Name)
+			assert.Equal(t, tt.circuit.StartDate, resp.StartDate)
+			assert.Equal(t, tt.circuit.EndDate, resp.EndDate)
+			assert.Equal(t, circuitPointsToApi(tt.circuit.DefaultPoints), resp.DefaultPoints)
+			assert.Equal(t, tt.circuit.ImageName, resp.ImageName)
+			assert.Equal(t, tt.circuit.RulesDocLink, resp.RulesDocLink)
+		})
+	}
 }
 
 func TestCircuitImageNameRoundTrip(t *testing.T) {

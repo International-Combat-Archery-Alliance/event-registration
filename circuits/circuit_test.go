@@ -18,7 +18,6 @@ func validCircuit() Circuit {
 		Description:   "A regional circuit.",
 		StartDate:     time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
 		EndDate:       time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
-		Status:        CircuitStatusPlanned,
 		DefaultPoints: PointsPerPosition{1: 100, 2: 80, 3: 60},
 	}
 }
@@ -50,12 +49,6 @@ func TestCircuitValidate(t *testing.T) {
 		require.Error(t, circuit.Validate())
 	})
 
-	t.Run("status must be known", func(t *testing.T) {
-		circuit := validCircuit()
-		circuit.Status = CircuitStatus("ARCHIVED")
-		require.Error(t, circuit.Validate())
-	})
-
 	t.Run("default points are required", func(t *testing.T) {
 		circuit := validCircuit()
 		circuit.DefaultPoints = nil
@@ -64,6 +57,50 @@ func TestCircuitValidate(t *testing.T) {
 		circuit.DefaultPoints = PointsPerPosition{}
 		require.Error(t, circuit.Validate())
 	})
+}
+
+func TestDerivedStatus(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	circuit := Circuit{StartDate: start, EndDate: end}
+
+	tests := []struct {
+		name       string
+		now        time.Time
+		wantStatus CircuitStatus
+	}{
+		{
+			name:       "before start is PLANNED",
+			now:        start.Add(-time.Second),
+			wantStatus: CircuitStatusPlanned,
+		},
+		{
+			name:       "exactly at start is ACTIVE",
+			now:        start,
+			wantStatus: CircuitStatusActive,
+		},
+		{
+			name:       "between start and end is ACTIVE",
+			now:        start.Add(end.Sub(start) / 2),
+			wantStatus: CircuitStatusActive,
+		},
+		{
+			name:       "exactly at end is ACTIVE",
+			now:        end,
+			wantStatus: CircuitStatusActive,
+		},
+		{
+			name:       "after end is COMPLETED",
+			now:        end.Add(time.Second),
+			wantStatus: CircuitStatusCompleted,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.wantStatus, circuit.DerivedStatus(tt.now))
+		})
+	}
 }
 
 func TestValidatePointsPerPosition(t *testing.T) {

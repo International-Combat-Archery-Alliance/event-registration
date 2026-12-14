@@ -2198,6 +2198,8 @@ components:
           example: "2026-10-01T00:00:00.000Z"
         status:
           $ref: '#/components/schemas/CircuitStatus'
+          readOnly: true
+          description: "Derived from the circuit's scheduled dates: PLANNED before the start date, ACTIVE between the start and end dates, COMPLETED after the end date."
         defaultPoints:
           $ref: '#/components/schemas/CircuitPoints'
         events:
@@ -2286,10 +2288,6 @@ components:
           type: string
           format: date-time
           example: "2026-10-01T00:00:00.000Z"
-        status:
-          allOf:
-            - $ref: '#/components/schemas/CircuitStatus'
-          description: Initial lifecycle state. Defaults to PLANNED when omitted.
         defaultPoints:
           $ref: '#/components/schemas/CircuitPoints'
     CircuitUpdateRequest:
@@ -2328,10 +2326,6 @@ components:
           format: date-time
           description: New end date. Omit to keep the current end date.
           example: "2026-10-01T00:00:00.000Z"
-        status:
-          allOf:
-            - $ref: '#/components/schemas/CircuitStatus'
-          description: New lifecycle state. Omit to keep the current status.
         defaultPoints:
           allOf:
             - $ref: '#/components/schemas/CircuitPoints'

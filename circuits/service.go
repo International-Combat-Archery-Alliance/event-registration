@@ -18,7 +18,6 @@ type CircuitUpdate struct {
 	RulesDocLink  *string
 	StartDate     *time.Time
 	EndDate       *time.Time
-	Status        *CircuitStatus
 	DefaultPoints *PointsPerPosition
 }
 
@@ -28,9 +27,6 @@ func CreateCircuit(ctx context.Context, repo Repository, circuit Circuit) (Circu
 	circuit.ID = uuid.New()
 	circuit.Version = 1
 	circuit.Name = strings.TrimSpace(circuit.Name)
-	if circuit.Status == "" {
-		circuit.Status = CircuitStatusPlanned
-	}
 	if err := circuit.Validate(); err != nil {
 		return Circuit{}, err
 	}
@@ -77,9 +73,6 @@ func UpdateCircuit(ctx context.Context, repo Repository, id uuid.UUID, update Ci
 	}
 	if update.EndDate != nil {
 		updated.EndDate = *update.EndDate
-	}
-	if update.Status != nil {
-		updated.Status = *update.Status
 	}
 	if update.DefaultPoints != nil {
 		updated.DefaultPoints = *update.DefaultPoints

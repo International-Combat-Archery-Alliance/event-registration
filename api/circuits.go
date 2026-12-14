@@ -38,17 +38,7 @@ func (a *API) GetEventsV1Circuits(ctx context.Context, request GetEventsV1Circui
 
 	respCircuits := make([]Circuit, 0, len(result))
 	for _, circuit := range result {
-		respCircuit, err := circuitToApiCircuit(circuit)
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			logger.Error("Failed to convert circuit into api type", "error", err)
-
-			return GetEventsV1Circuits500JSONResponse{
-				Code:    InternalError,
-				Message: "Failed to get circuits",
-			}, nil
-		}
+		respCircuit := circuitToApiCircuit(circuit)
 		respCircuits = append(respCircuits, respCircuit)
 	}
 
@@ -84,17 +74,6 @@ func (a *API) PostEventsV1Circuits(ctx context.Context, request PostEventsV1Circ
 	if request.Body.Description != nil {
 		circuit.Description = *request.Body.Description
 	}
-	if request.Body.Status != nil {
-		status, err := apiStatusToCircuitStatus(*request.Body.Status)
-		if err != nil {
-			logger.Error("Invalid circuit status", slog.String("error", err.Error()))
-			return PostEventsV1Circuits400JSONResponse{
-				Code:    InvalidBody,
-				Message: "Invalid circuit body",
-			}, nil
-		}
-		circuit.Status = status
-	}
 
 	created, err := circuits.CreateCircuit(ctx, a.db, circuit)
 	if err != nil {
@@ -109,17 +88,7 @@ func (a *API) PostEventsV1Circuits(ctx context.Context, request PostEventsV1Circ
 		return PostEventsV1Circuits500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
 	}
 
-	respCircuit, err := circuitToApiCircuit(created)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to convert circuit into api type", "error", err)
-
-		return PostEventsV1Circuits500JSONResponse{
-			Code:    InternalError,
-			Message: "Failed to create the circuit",
-		}, nil
-	}
+	respCircuit := circuitToApiCircuit(created)
 
 	logger.Info("created new circuit", slog.String("circuit-id", created.ID.String()))
 
@@ -148,18 +117,6 @@ func (a *API) GetEventsV1CircuitsByIdCircuitId(ctx context.Context, request GetE
 		return GetEventsV1CircuitsByIdCircuitId500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
 	}
 
-	respCircuit, err := circuitToApiCircuit(circuit)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to convert circuit into api type", "error", err)
-
-		return GetEventsV1CircuitsByIdCircuitId500JSONResponse{
-			Code:    InternalError,
-			Message: "Failed to get circuit",
-		}, nil
-	}
-
 	circuitEvents, err := a.db.ListEventsForCircuit(ctx, circuit.ID)
 	if err != nil {
 		span.RecordError(err)
@@ -171,6 +128,8 @@ func (a *API) GetEventsV1CircuitsByIdCircuitId(ctx context.Context, request GetE
 			Message: "Failed to get circuit",
 		}, nil
 	}
+
+	respCircuit := circuitToApiCircuit(circuit)
 
 	apiEvents := make([]Event, 0, len(circuitEvents))
 	for _, circuitEvent := range circuitEvents {
@@ -283,17 +242,6 @@ func (a *API) PatchEventsV1CircuitsByIdCircuitId(ctx context.Context, request Pa
 		StartDate:    request.Body.StartDate,
 		EndDate:      request.Body.EndDate,
 	}
-	if request.Body.Status != nil {
-		status, err := apiStatusToCircuitStatus(*request.Body.Status)
-		if err != nil {
-			logger.Error("Invalid circuit status", slog.String("error", err.Error()))
-			return PatchEventsV1CircuitsByIdCircuitId400JSONResponse{
-				Code:    InvalidBody,
-				Message: "Invalid circuit body",
-			}, nil
-		}
-		update.Status = &status
-	}
 	if request.Body.DefaultPoints != nil {
 		points, err := apiCircuitPointsToDomain(*request.Body.DefaultPoints)
 		if err != nil {
@@ -325,17 +273,7 @@ func (a *API) PatchEventsV1CircuitsByIdCircuitId(ctx context.Context, request Pa
 		}
 	}
 
-	respCircuit, err := circuitToApiCircuit(saved)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to convert circuit into api type", "error", err)
-
-		return PatchEventsV1CircuitsByIdCircuitId500JSONResponse{
-			Code:    InternalError,
-			Message: "Failed to update the circuit",
-		}, nil
-	}
+	respCircuit := circuitToApiCircuit(saved)
 	return PatchEventsV1CircuitsByIdCircuitId200JSONResponse(respCircuit), nil
 }
 
@@ -360,19 +298,25 @@ func mapCircuitError(err error, fallbackMessage string) circuitHTTPError {
 	return circuitHTTPError{http.StatusInternalServerError, InternalError, fallbackMessage}
 }
 
-func circuitToApiCircuit(circuit circuits.Circuit) (Circuit, error) {
-	status, err := circuitStatusToApiStatus(circuit.Status)
-	if err != nil {
-		return Circuit{}, err
+func circuitStatusToApiStatus(status circuits.CircuitStatus) CircuitStatus {
+	switch status {
+	case circuits.CircuitStatusPlanned:
+		return CircuitStatusPLANNED
+	case circuits.CircuitStatusActive:
+		return CircuitStatusACTIVE
+	default:
+		return CircuitStatusCOMPLETED
 	}
+}
 
+func circuitToApiCircuit(circuit circuits.Circuit) Circuit {
 	apiCircuit := Circuit{
 		Id:            &circuit.ID,
 		Version:       &circuit.Version,
 		Name:          circuit.Name,
 		StartDate:     circuit.StartDate,
 		EndDate:       circuit.EndDate,
-		Status:        status,
+		Status:        circuitStatusToApiStatus(circuit.DerivedStatus(time.Now())),
 		DefaultPoints: circuitPointsToApi(circuit.DefaultPoints),
 		ImageName:     circuit.ImageName,
 		RulesDocLink:  circuit.RulesDocLink,
@@ -380,7 +324,7 @@ func circuitToApiCircuit(circuit circuits.Circuit) (Circuit, error) {
 	if circuit.Description != "" {
 		apiCircuit.Description = ptr.String(circuit.Description)
 	}
-	return apiCircuit, nil
+	return apiCircuit
 }
 
 func circuitPointsToApi(points circuits.PointsPerPosition) CircuitPoints {
@@ -401,30 +345,4 @@ func apiCircuitPointsToDomain(points CircuitPoints) (circuits.PointsPerPosition,
 		out[placement] = value
 	}
 	return out, nil
-}
-
-func circuitStatusToApiStatus(status circuits.CircuitStatus) (CircuitStatus, error) {
-	switch status {
-	case circuits.CircuitStatusPlanned:
-		return CircuitStatusPLANNED, nil
-	case circuits.CircuitStatusActive:
-		return CircuitStatusACTIVE, nil
-	case circuits.CircuitStatusCompleted:
-		return CircuitStatusCOMPLETED, nil
-	default:
-		return CircuitStatus(""), fmt.Errorf("unknown circuit status: %q", string(status))
-	}
-}
-
-func apiStatusToCircuitStatus(status CircuitStatus) (circuits.CircuitStatus, error) {
-	switch status {
-	case CircuitStatusPLANNED:
-		return circuits.CircuitStatusPlanned, nil
-	case CircuitStatusACTIVE:
-		return circuits.CircuitStatusActive, nil
-	case CircuitStatusCOMPLETED:
-		return circuits.CircuitStatusCompleted, nil
-	default:
-		return circuits.CircuitStatus(""), fmt.Errorf("unknown circuit status: %q", string(status))
-	}
 }

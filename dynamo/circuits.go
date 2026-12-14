@@ -33,7 +33,6 @@ type circuitDynamo struct {
 	RulesDocLink *string
 	StartDate    time.Time
 	EndDate      time.Time
-	Status       string
 	// DynamoDB map attribute keys are strings, so placement keys are stored
 	// as decimal strings (see defaultPointsToDynamo/defaultPointsFromDynamo).
 	DefaultPoints map[string]int
@@ -92,7 +91,6 @@ func newCircuitDynamo(circuit circuits.Circuit) circuitDynamo {
 		RulesDocLink:  circuit.RulesDocLink,
 		StartDate:     circuit.StartDate.UTC(),
 		EndDate:       circuit.EndDate.UTC(),
-		Status:        string(circuit.Status),
 		DefaultPoints: defaultPointsToDynamo(circuit.DefaultPoints),
 	}
 }
@@ -115,7 +113,6 @@ func circuitFromCircuitDynamo(item circuitDynamo) (circuits.Circuit, error) {
 		RulesDocLink:  item.RulesDocLink,
 		StartDate:     item.StartDate,
 		EndDate:       item.EndDate,
-		Status:        circuits.CircuitStatus(item.Status),
 		DefaultPoints: defaultPoints,
 	}, nil
 }
@@ -246,9 +243,6 @@ func (d *DB) GetCircuit(ctx context.Context, id uuid.UUID, consistency circuits.
 	circuit, err := circuitFromCircuitDynamo(item)
 	if err != nil {
 		return circuits.Circuit{}, circuits.NewFailedToFetchError("Failed to parse circuit from DB", err)
-	}
-	if !circuit.Status.Valid() {
-		return circuits.Circuit{}, circuits.NewFailedToFetchError("Stored circuit has invalid status", nil)
 	}
 	return circuit, nil
 }

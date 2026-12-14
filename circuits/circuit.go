@@ -8,25 +8,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// CircuitStatus is the lifecycle state of a circuit.
-type CircuitStatus string
-
-const (
-	CircuitStatusPlanned   CircuitStatus = "PLANNED"
-	CircuitStatusActive    CircuitStatus = "ACTIVE"
-	CircuitStatusCompleted CircuitStatus = "COMPLETED"
-)
-
-// Valid reports whether s is a known status.
-func (s CircuitStatus) Valid() bool {
-	switch s {
-	case CircuitStatusPlanned, CircuitStatusActive, CircuitStatusCompleted:
-		return true
-	default:
-		return false
-	}
-}
-
 // PointsPerPosition maps a placement to the points it earns. Placement keys
 // start at 1; values need not be unique (tied placements may share a points
 // value), and a placement beyond the table's largest key scores zero.
@@ -40,6 +21,15 @@ const (
 	PointsSourceOverride PointsSource = "OVERRIDE"
 )
 
+// CircuitStatus is the derived lifecycle state of a circuit.
+type CircuitStatus string
+
+const (
+	CircuitStatusPlanned   CircuitStatus = "PLANNED"
+	CircuitStatusActive    CircuitStatus = "ACTIVE"
+	CircuitStatusCompleted CircuitStatus = "COMPLETED"
+)
+
 // Circuit groups events into a season-long series scored with one points
 // table.
 type Circuit struct {
@@ -51,8 +41,20 @@ type Circuit struct {
 	RulesDocLink  *string
 	StartDate     time.Time
 	EndDate       time.Time
-	Status        CircuitStatus
 	DefaultPoints PointsPerPosition
+}
+
+// DerivedStatus reports the circuit's lifecycle state at the given time,
+// derived from its scheduled start and end dates.
+func (c Circuit) DerivedStatus(now time.Time) CircuitStatus {
+	switch {
+	case now.Before(c.StartDate):
+		return CircuitStatusPlanned
+	case now.After(c.EndDate):
+		return CircuitStatusCompleted
+	default:
+		return CircuitStatusActive
+	}
 }
 
 // TeamEventResult is the frozen points a team earned from one event in a
@@ -87,9 +89,6 @@ func (c Circuit) Validate() error {
 	}
 	if !c.StartDate.Before(c.EndDate) {
 		return NewInvalidCircuitError("circuit start date must be before its end date", nil)
-	}
-	if !c.Status.Valid() {
-		return NewInvalidCircuitError("invalid circuit status", nil)
 	}
 	if len(c.DefaultPoints) == 0 {
 		return NewInvalidCircuitError("circuit default points are required", nil)
