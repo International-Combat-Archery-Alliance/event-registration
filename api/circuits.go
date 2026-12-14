@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/International-Combat-Archery-Alliance/event-registration/circuits"
-	"github.com/International-Combat-Archery-Alliance/event-registration/events"
 	"github.com/International-Combat-Archery-Alliance/event-registration/ptr"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/codes"
@@ -39,18 +38,7 @@ func (a *API) GetEventsV1Circuits(ctx context.Context, request GetEventsV1Circui
 
 	respCircuits := make([]Circuit, 0, len(result))
 	for _, circuit := range result {
-		memberEvents, err := a.db.ListEventsForCircuit(ctx, circuit.ID)
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			logger.Error("Failed to fetch circuit events", "error", err)
-
-			return GetEventsV1Circuits500JSONResponse{
-				Code:    InternalError,
-				Message: "Failed to get circuits",
-			}, nil
-		}
-		respCircuit := circuitToApiCircuit(circuit, memberEvents)
+		respCircuit := circuitToApiCircuit(circuit)
 		respCircuits = append(respCircuits, respCircuit)
 	}
 
@@ -100,7 +88,7 @@ func (a *API) PostEventsV1Circuits(ctx context.Context, request PostEventsV1Circ
 		return PostEventsV1Circuits500JSONResponse{Code: mapped.Code, Message: mapped.Message}, nil
 	}
 
-	respCircuit := circuitToApiCircuit(created, nil)
+	respCircuit := circuitToApiCircuit(created)
 
 	logger.Info("created new circuit", slog.String("circuit-id", created.ID.String()))
 
@@ -141,7 +129,7 @@ func (a *API) GetEventsV1CircuitsByIdCircuitId(ctx context.Context, request GetE
 		}, nil
 	}
 
-	respCircuit := circuitToApiCircuit(circuit, circuitEvents)
+	respCircuit := circuitToApiCircuit(circuit)
 
 	apiEvents := make([]Event, 0, len(circuitEvents))
 	for _, circuitEvent := range circuitEvents {
@@ -285,19 +273,7 @@ func (a *API) PatchEventsV1CircuitsByIdCircuitId(ctx context.Context, request Pa
 		}
 	}
 
-	memberEvents, err := a.db.ListEventsForCircuit(ctx, saved.ID)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		logger.Error("Failed to fetch circuit events", "error", err)
-
-		return PatchEventsV1CircuitsByIdCircuitId500JSONResponse{
-			Code:    InternalError,
-			Message: "Failed to update the circuit",
-		}, nil
-	}
-
-	respCircuit := circuitToApiCircuit(saved, memberEvents)
+	respCircuit := circuitToApiCircuit(saved)
 	return PatchEventsV1CircuitsByIdCircuitId200JSONResponse(respCircuit), nil
 }
 
@@ -322,26 +298,25 @@ func mapCircuitError(err error, fallbackMessage string) circuitHTTPError {
 	return circuitHTTPError{http.StatusInternalServerError, InternalError, fallbackMessage}
 }
 
-func deriveCircuitStatus(memberEvents []events.Event) CircuitStatus {
-	if len(memberEvents) == 0 {
+func circuitStatusToApiStatus(status circuits.CircuitStatus) CircuitStatus {
+	switch status {
+	case circuits.CircuitStatusPlanned:
 		return CircuitStatusPLANNED
+	case circuits.CircuitStatusActive:
+		return CircuitStatusACTIVE
+	default:
+		return CircuitStatusCOMPLETED
 	}
-	for _, e := range memberEvents {
-		if e.Phase.NormalizeDefault() != events.EventPhaseFinalized {
-			return CircuitStatusACTIVE
-		}
-	}
-	return CircuitStatusCOMPLETED
 }
 
-func circuitToApiCircuit(circuit circuits.Circuit, memberEvents []events.Event) Circuit {
+func circuitToApiCircuit(circuit circuits.Circuit) Circuit {
 	apiCircuit := Circuit{
 		Id:            &circuit.ID,
 		Version:       &circuit.Version,
 		Name:          circuit.Name,
 		StartDate:     circuit.StartDate,
 		EndDate:       circuit.EndDate,
-		Status:        deriveCircuitStatus(memberEvents),
+		Status:        circuitStatusToApiStatus(circuit.DerivedStatus(time.Now())),
 		DefaultPoints: circuitPointsToApi(circuit.DefaultPoints),
 		ImageName:     circuit.ImageName,
 		RulesDocLink:  circuit.RulesDocLink,

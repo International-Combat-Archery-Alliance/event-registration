@@ -59,6 +59,50 @@ func TestCircuitValidate(t *testing.T) {
 	})
 }
 
+func TestDerivedStatus(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	circuit := Circuit{StartDate: start, EndDate: end}
+
+	tests := []struct {
+		name       string
+		now        time.Time
+		wantStatus CircuitStatus
+	}{
+		{
+			name:       "before start is PLANNED",
+			now:        start.Add(-time.Second),
+			wantStatus: CircuitStatusPlanned,
+		},
+		{
+			name:       "exactly at start is ACTIVE",
+			now:        start,
+			wantStatus: CircuitStatusActive,
+		},
+		{
+			name:       "between start and end is ACTIVE",
+			now:        start.Add(end.Sub(start) / 2),
+			wantStatus: CircuitStatusActive,
+		},
+		{
+			name:       "exactly at end is ACTIVE",
+			now:        end,
+			wantStatus: CircuitStatusActive,
+		},
+		{
+			name:       "after end is COMPLETED",
+			now:        end.Add(time.Second),
+			wantStatus: CircuitStatusCompleted,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.wantStatus, circuit.DerivedStatus(tt.now))
+		})
+	}
+}
+
 func TestValidatePointsPerPosition(t *testing.T) {
 	require.NoError(t, ValidatePointsPerPosition(PointsPerPosition{1: 100, 5: 10}))
 	require.NoError(t, ValidatePointsPerPosition(PointsPerPosition{}))

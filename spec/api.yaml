@@ -2199,7 +2199,7 @@ components:
         status:
           $ref: '#/components/schemas/CircuitStatus'
           readOnly: true
-          description: "Derived from the circuit's events: PLANNED when there are none, ACTIVE while any event is unfinalized, COMPLETED when all events are finalized."
+          description: "Derived from the circuit's scheduled dates: PLANNED before the start date, ACTIVE between the start and end dates, COMPLETED after the end date."
         defaultPoints:
           $ref: '#/components/schemas/CircuitPoints'
         events:

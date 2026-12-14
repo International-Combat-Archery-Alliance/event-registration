@@ -203,69 +203,46 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 }
 
 func TestCircuitStatusDerived(t *testing.T) {
-	circuit := testAPICircuit()
-	eventWithPhase := func(phase events.EventPhase) events.Event {
-		e := testAPICircuitEvent(circuit.ID)
-		e.Phase = phase
-		return e
+	now := time.Now()
+	withDates := func(start, end time.Time) circuits.Circuit {
+		c := testAPICircuit()
+		c.StartDate = start
+		c.EndDate = end
+		return c
 	}
 
 	tests := []struct {
 		name       string
-		events     []events.Event
+		circuit    circuits.Circuit
 		wantStatus CircuitStatus
 	}{
 		{
-			name:       "no events is PLANNED",
-			events:     nil,
+			name:       "before start is PLANNED",
+			circuit:    withDates(now.Add(24*time.Hour), now.Add(48*time.Hour)),
 			wantStatus: CircuitStatusPLANNED,
 		},
 		{
-			name: "any unfinalized event is ACTIVE",
-			events: []events.Event{
-				eventWithPhase(events.EventPhaseSetup),
-				eventWithPhase(events.EventPhaseQualifying),
-				eventWithPhase(events.EventPhaseFinalized),
-			},
+			name:       "between start and end is ACTIVE",
+			circuit:    withDates(now.Add(-24*time.Hour), now.Add(24*time.Hour)),
 			wantStatus: CircuitStatusACTIVE,
 		},
 		{
-			name: "empty phase normalizes to setup and is ACTIVE",
-			events: []events.Event{
-				eventWithPhase(""),
-				eventWithPhase(events.EventPhaseFinalized),
-			},
-			wantStatus: CircuitStatusACTIVE,
-		},
-		{
-			name: "all events finalized is COMPLETED",
-			events: []events.Event{
-				eventWithPhase(events.EventPhaseFinalized),
-				eventWithPhase(events.EventPhaseFinalized),
-			},
+			name:       "after end is COMPLETED",
+			circuit:    withDates(now.Add(-48*time.Hour), now.Add(-24*time.Hour)),
 			wantStatus: CircuitStatusCOMPLETED,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockDB{
-				GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
-					return circuit, nil
-				},
-				ListEventsForCircuitFunc: func(_ context.Context, circuitID uuid.UUID) ([]events.Event, error) {
-					assert.Equal(t, circuit.ID, circuitID)
-					return tt.events, nil
-				},
-			}
-			rec := doCircuitRequest(newCircuitTestHandler(t, mock), http.MethodGet, "/events/v1/circuits/by-id/"+circuit.ID.String(), "", "")
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-
-			var body struct {
-				Circuit Circuit `json:"circuit"`
-			}
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-			assert.Equal(t, tt.wantStatus, body.Circuit.Status)
+			resp := circuitToApiCircuit(tt.circuit)
+			assert.Equal(t, tt.wantStatus, resp.Status)
+			assert.Equal(t, tt.circuit.Name, resp.Name)
+			assert.Equal(t, tt.circuit.StartDate, resp.StartDate)
+			assert.Equal(t, tt.circuit.EndDate, resp.EndDate)
+			assert.Equal(t, circuitPointsToApi(tt.circuit.DefaultPoints), resp.DefaultPoints)
+			assert.Equal(t, tt.circuit.ImageName, resp.ImageName)
+			assert.Equal(t, tt.circuit.RulesDocLink, resp.RulesDocLink)
 		})
 	}
 }
