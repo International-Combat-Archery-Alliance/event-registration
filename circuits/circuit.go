@@ -47,6 +47,7 @@ type Circuit struct {
 	Version       int
 	Name          string
 	Description   string
+	ImageName     *string
 	StartDate     time.Time
 	EndDate       time.Time
 	Status        CircuitStatus

@@ -50,6 +50,8 @@ func TestCreateAndGetCircuit(t *testing.T) {
 	t.Run("round trip preserves every field", func(t *testing.T) {
 		resetTable(ctx)
 		circuit := testCircuit("New England Circuit", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+		imageName := "new-england-circuit.jpg"
+		circuit.ImageName = &imageName
 		require.NoError(t, db.CreateCircuit(ctx, circuit))
 
 		got, err := db.GetCircuit(ctx, circuit.ID, circuits.Strong)
@@ -58,6 +60,7 @@ func TestCreateAndGetCircuit(t *testing.T) {
 		assert.Equal(t, circuit.Version, got.Version)
 		assert.Equal(t, circuit.Name, got.Name)
 		assert.Equal(t, circuit.Description, got.Description)
+		assert.Equal(t, circuit.ImageName, got.ImageName)
 		assert.True(t, circuit.StartDate.Equal(got.StartDate))
 		assert.True(t, circuit.EndDate.Equal(got.EndDate))
 		assert.Equal(t, circuit.Status, got.Status)
@@ -114,16 +117,20 @@ func TestUpdateCircuit(t *testing.T) {
 	updated.Name = "Updated Circuit"
 	updated.Status = circuits.CircuitStatusActive
 	updated.DefaultPoints = circuits.PointsPerPosition{1: 50, 2: 25}
+	imageName := "updated-circuit.jpg"
+	updated.ImageName = &imageName
 	updated.Version = current.Version + 1
 	saved, err := db.UpdateCircuit(ctx, updated, current.Version)
 	require.NoError(t, err)
 	assert.Equal(t, "Updated Circuit", saved.Name)
 	assert.Equal(t, circuits.CircuitStatusActive, saved.Status)
 	assert.Equal(t, circuits.PointsPerPosition{1: 50, 2: 25}, saved.DefaultPoints)
+	assert.Equal(t, &imageName, saved.ImageName)
 
 	got, err := db.GetCircuit(ctx, circuit.ID, circuits.Strong)
 	require.NoError(t, err)
 	assert.Equal(t, updated.Version, got.Version)
+	assert.Equal(t, &imageName, got.ImageName)
 
 	stale := got
 	stale.Version = got.Version + 1

@@ -29,6 +29,7 @@ type circuitDynamo struct {
 	Version     int
 	Name        string
 	Description string
+	ImageName   *string
 	StartDate   time.Time
 	EndDate     time.Time
 	Status      string
@@ -86,6 +87,7 @@ func newCircuitDynamo(circuit circuits.Circuit) circuitDynamo {
 		Version:       circuit.Version,
 		Name:          circuit.Name,
 		Description:   circuit.Description,
+		ImageName:     circuit.ImageName,
 		StartDate:     circuit.StartDate.UTC(),
 		EndDate:       circuit.EndDate.UTC(),
 		Status:        string(circuit.Status),
@@ -107,6 +109,7 @@ func circuitFromCircuitDynamo(item circuitDynamo) (circuits.Circuit, error) {
 		Version:       item.Version,
 		Name:          item.Name,
 		Description:   item.Description,
+		ImageName:     item.ImageName,
 		StartDate:     item.StartDate,
 		EndDate:       item.EndDate,
 		Status:        circuits.CircuitStatus(item.Status),

@@ -203,6 +203,57 @@ func TestCircuitsThroughShippedValidator(t *testing.T) {
 	})
 }
 
+func TestCircuitImageNameRoundTrip(t *testing.T) {
+	t.Run("create maps the image name to the domain and response", func(t *testing.T) {
+		var created circuits.Circuit
+		mock := &mockDB{
+			CreateCircuitFunc: func(_ context.Context, circuit circuits.Circuit) error {
+				created = circuit
+				return nil
+			},
+		}
+		body := `{"name":"Spring Circuit","startDate":"2026-03-01T00:00:00Z","endDate":"2026-10-01T00:00:00Z","defaultPoints":{"1":100},"imageName":"spring-circuit.jpg"}`
+		rec := doCircuitRequest(newCircuitTestHandler(t, mock), http.MethodPost, "/events/v1/circuits", body, generateTestToken("admin@example.com", true))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotNil(t, created.ImageName)
+		assert.Equal(t, "spring-circuit.jpg", *created.ImageName)
+
+		var resp Circuit
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.ImageName)
+		assert.Equal(t, "spring-circuit.jpg", *resp.ImageName)
+	})
+
+	t.Run("patch sets and clears the image name", func(t *testing.T) {
+		circuit := testAPICircuit()
+		mock := &mockDB{
+			GetCircuitFunc: func(_ context.Context, _ uuid.UUID, _ circuits.ReadConsistency) (circuits.Circuit, error) {
+				return circuit, nil
+			},
+			UpdateCircuitFunc: func(_ context.Context, circuit circuits.Circuit, _ int) (circuits.Circuit, error) {
+				return circuit, nil
+			},
+		}
+		handler := newCircuitTestHandler(t, mock)
+		path := "/events/v1/circuits/by-id/" + circuit.ID.String()
+		token := generateTestToken("admin@example.com", true)
+
+		rec := doCircuitRequest(handler, http.MethodPatch, path, `{"version":4,"imageName":"new-logo.jpg"}`, token)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp Circuit
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.ImageName)
+		assert.Equal(t, "new-logo.jpg", *resp.ImageName)
+
+		rec = doCircuitRequest(handler, http.MethodPatch, path, `{"version":4,"imageName":""}`, token)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		resp = Circuit{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Nil(t, resp.ImageName)
+		assert.NotContains(t, rec.Body.String(), "imageName")
+	})
+}
+
 func TestCircuitHandlerErrors(t *testing.T) {
 	newAPI := func(mock *mockDB) *API {
 		return NewAPI(mock, noopLogger, LOCAL, newTestTokenValidator(), &mockCaptchaValidator{}, &mockEmailSender{}, &mockSubscriberManager{}, &mockCheckoutManager{}, func(context.Context) error { return nil })
