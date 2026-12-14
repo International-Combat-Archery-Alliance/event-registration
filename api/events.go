@@ -293,6 +293,7 @@ func eventToApiEvent(event events.Event) (Event, error) {
 		StartTime:             event.StartTime,
 		EndTime:               event.EndTime,
 		RegistrationCloseTime: event.RegistrationCloseTime,
+		RegistrationOpenTime:  event.RegistrationOpenTime,
 		RegistrationOptions:   regOptions,
 		AllowedTeamSizeRange: Range{
 			Min: event.AllowedTeamSizeRange.Min,
@@ -382,6 +383,7 @@ func (a *API) apiEventToEvent(event Event) (events.Event, error) {
 		StartTime:             event.StartTime,
 		EndTime:               event.EndTime,
 		RegistrationCloseTime: event.RegistrationCloseTime,
+		RegistrationOpenTime:  event.RegistrationOpenTime,
 		RegistrationOptions:   regOptions,
 		NumTotalPlayers:       event.SignUpStats.NumTotalPlayers,
 		NumRosteredPlayers:    event.SignUpStats.NumRosteredPlayers,

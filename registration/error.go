@@ -21,6 +21,7 @@ const (
 	REASON_TEAM_SIZE_NOT_ALLOWED           ErrorReason = "TEAM_SIZE_NOT_ALLOWED"
 	REASON_NOT_ALLOWED_TO_SIGN_UP_AS_TYPE  ErrorReason = "NOT_ALLOWED_TO_SIGN_UP_AS_TYPE"
 	REASON_REGISTRATION_IS_CLOSED          ErrorReason = "REGISTRATION_IS_CLOSED"
+	REASON_REGISTRATION_NOT_OPEN           ErrorReason = "REGISTRATION_NOT_OPEN"
 	REASON_TIMEOUT                         ErrorReason = "TIMEOUT"
 	REASON_FAILED_TO_CREATE_CHECKOUT       ErrorReason = "FAILED_TO_CREATE_CHECKOUT"
 	REASON_PAYMENT_MISSING_METADATA        ErrorReason = "PAYMENT_MISSING_METADATA"
@@ -93,6 +94,10 @@ func NewNotAllowedToSignUpAsTypeError(regType events.RegistrationType) *Error {
 
 func NewRegistrationIsClosedError(closedAt time.Time) *Error {
 	return newRegistrationError(REASON_REGISTRATION_IS_CLOSED, fmt.Sprintf("Past registration closed at time for this event: %s", closedAt), nil)
+}
+
+func NewRegistrationNotOpenError(opensAt time.Time) *Error {
+	return newRegistrationError(REASON_REGISTRATION_NOT_OPEN, fmt.Sprintf("Registration has not opened yet for this event: opens %s", opensAt), nil)
 }
 
 func NewTimeoutError(message string) *Error {
